@@ -6,12 +6,13 @@
 //
 // Usage: npm run redeploy:handle   (requires DEPLOYER_KEY in .env)
 //
-// Uses the prebuilt artifacts in scripts/artifacts/ — no hardhat, no compile
+// Deploys bytecode compiled from this checkout (run `npm run compile` first)
 // step. (Hardhat's compiler needs a native module with no Android build, so
 // compiling in Termux is impossible; the artifacts are committed instead.)
 import "dotenv/config";
 import { readFileSync, writeFileSync } from "fs";
 import { ethers } from "ethers";
+import { loadArtifact } from "./loadArtifact.js";
 
 const RPCS = [
   process.env.ARB_SEPOLIA_RPC,
@@ -31,7 +32,7 @@ async function getProvider() {
 }
 
 async function deployArtifact(name, deployer, args) {
-  const artifact = JSON.parse(readFileSync(new URL(`./artifacts/${name}.json`, import.meta.url), "utf8"));
+  const artifact = loadArtifact(name);
   const factory  = new ethers.ContractFactory(artifact.abi, artifact.bytecode, deployer);
   const c = await factory.deploy(...args);
   await c.waitForDeployment();

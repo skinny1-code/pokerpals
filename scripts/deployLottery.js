@@ -1,9 +1,10 @@
 // scripts/deployLottery.js — deploy the StakerLottery (weekly no-loss draw).
-// Uses the prebuilt artifact in scripts/artifacts/ — no hardhat, no compile,
+// Deploys bytecode compiled from this checkout (run `npm run compile` first),
 // works from Termux. Usage: npm run deploy:lottery  (DEPLOYER_KEY in .env)
 import "dotenv/config";
 import { readFileSync, writeFileSync } from "fs";
 import { ethers } from "ethers";
+import { loadArtifact } from "./loadArtifact.js";
 
 const RPCS = [
   process.env.ARB_SEPOLIA_RPC,
@@ -33,7 +34,7 @@ async function main() {
   const deployer = new ethers.Wallet(process.env.DEPLOYER_KEY, provider);
   console.log(`Deployer: ${deployer.address}`);
 
-  const artifact = JSON.parse(readFileSync(new URL("./artifacts/StakerLottery.json", import.meta.url), "utf8"));
+  const artifact = loadArtifact("StakerLottery");
   const factory  = new ethers.ContractFactory(artifact.abi, artifact.bytecode, deployer);
   const lottery  = await factory.deploy(c.ChipsToken, c.ChipsStaking);
   await lottery.waitForDeployment();

@@ -35,7 +35,6 @@
     "lottery:draw": "node scripts/lotteryDraw.js",
     "fund:rakeback": "node scripts/fundRakeback.js",
     "encrypt:env": "node scripts/encryptEnv.js",
-    "sync:artifacts": "node scripts/syncArtifacts.js",
     "transfer:ownership": "node scripts/transferOwnership.js",
     "slither": "node scripts/slitherCheck.js",
     "rehearse:deploy": "node scripts/rehearseDeploy.mjs",

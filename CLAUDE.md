@@ -40,7 +40,6 @@ npm run deploy:lottery                 # deploy StakerLottery (weekly no-loss st
 npm run lottery:draw                   # weekly: top prize up from PromotionsPool (LOTTERY_PRIZE, default 100k) + settle epoch
 npm run fund:rakeback -- 100000        # top up PokerEscrow's rakeback pool from PromotionsPool (5% accrual needs pool > 0)
 
-npm run sync:artifacts                 # refresh scripts/artifacts/*.json from the Hardhat build (run after `npm run compile` when a contract with a standalone deploy script changes — PinnedArtifacts.test.js fails until you do)
 npm run encrypt:env                    # ENV_PASSPHRASE=… → re-seal .env.enc; refuses if .env holds a populated secret
 ```
 

@@ -84,15 +84,14 @@ leaves dead contracts behind; this costs nothing.
 
 ```bash
 npm run compile
-npm run sync:artifacts      # pinned deploy artifacts must match the compiled contracts
 npm run deploy:mainnet
 ```
 
-`sync:artifacts` is not optional. `scripts/artifacts/*.json` are committed
-bytecode used by the standalone deploy scripts, and they have gone stale before —
-PokerHandle and HandleRenderer sat at pre-rebrand bytecode through the Saloon
-rename, which would have minted ERC-721s permanently named "PokerVsPlayer
-Handle". `npm run test:contracts` fails if they drift.
+Every deploy script — `deploy:mainnet` and the standalone `deploy:lottery` /
+`redeployHandle` — deploys bytecode compiled from this checkout. There is no
+committed bytecode anywhere: a committed copy once sat at pre-rebrand code for
+weeks, and a copy built where only the WASM solc is available does not even
+match the native compiler byte for byte. Compile, then deploy.
 
 ## 4. Verify the deployment before any money moves
 
