@@ -477,4 +477,103 @@ describe("PokerEscrow", () => {
     await token.connect(operator).approve(escrowAddr, BUY_IN + FEE);
     await expectReverted(escrow.connect(operator).buyIn(1));
   });
+  // ── Private rooms: escrow enforces TableRegistry.canSit at buy-in ──────────
+  // createTable(…, roomId) links a table to a registry room; buyIn must then
+  // refuse any wallet the room's gate rejects. This is the only on-chain point
+  // where an NFT-gated room is actually enforced for real money, so it is
+  // tested here rather than only on the registry's canSit() view.
+  describe("room-linked tables", () => {
+    let registry, nft, roomId;
+
+    beforeEach(async () => {
+      const Registry = await ethers.getContractFactory("TableRegistry");
+      registry = await Registry.deploy(await token.getAddress(), owner.address, await staking.getAddress());
+      await staking.setYieldSource(await registry.getAddress(), true);
+      await kingsPool.setAuthorized(await registry.getAddress(), true);
+      await registry.setKingsPool(await kingsPool.getAddress());
+      await escrow.setTableRegistry(await registry.getAddress());
+
+      const MockNFT = await ethers.getContractFactory("MockNFT");
+      nft = await MockNFT.deploy("CannaCats", "CCATS");
+      await nft.mint(player1.address);              // player1 holds one, player2 does not
+
+      // Owner leases a one-week room gated on the NFT (fee comes out of owner's float).
+      await token.approve(await registry.getAddress(), await registry.weeklyFee());
+      await registry.leaseRoom(1, await nft.getAddress(), 0, 0, 2, 0, true, "Cat Lounge");
+      roomId = 1n;
+    });
+
+    it("records the room on the table and leaves open tables unlinked", async () => {
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      expect(await escrow.tableRoom(1)).to.equal(roomId);
+      expect(await escrow.tableRoom(2)).to.equal(0n);
+    });
+
+    it("lets a gate holder buy in and refuses a non-holder", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await escrow.connect(player1).buyIn(1);
+      expect(await escrow.getPlayerDeposit(1, player1.address)).to.equal(BUY_IN);
+
+      await token.connect(player2).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+      expect(await escrow.getPlayerDeposit(1, player2.address)).to.equal(0n);
+    });
+
+    it("access follows the NFT: selling it hands the seat right to the buyer", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await token.connect(player2).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+
+      await nft.connect(player1).transferFrom(player1.address, player2.address, 1);
+      await escrow.connect(player2).buyIn(1);
+      expect(await escrow.getPlayerDeposit(1, player2.address)).to.equal(BUY_IN);
+
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("the same wallet can still sit at an open table", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      await token.connect(player2).approve(escrowAddr, (BUY_IN + FEE) * 2n);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+      await escrow.connect(player2).buyIn(2);
+      expect(await escrow.getPlayerDeposit(2, player2.address)).to.equal(BUY_IN);
+    });
+
+    it("a table linked to an unleased room admits nobody", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, 42n);   // no such room
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("an expired lease closes the room to new buy-ins, holders included", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await ethers.provider.send("evm_increaseTime", [8 * 24 * 3600]);
+      await ethers.provider.send("evm_mine", []);
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("fails closed when the registry pointer is unset — room tables do not become open", async () => {
+      // Before this guard, `if (roomId != 0 && address(tableRegistry) != address(0))`
+      // skipped the check entirely with the pointer cleared, so every room table
+      // silently admitted everyone. An owner mistake must not void every lessee's gate.
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      await escrow.setTableRegistry(ethers.ZeroAddress);
+      await token.connect(player1).approve(escrowAddr, (BUY_IN + FEE) * 2n);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room registry unset");
+      await escrow.connect(player1).buyIn(2); // open tables are unaffected
+      expect(await escrow.getPlayerDeposit(2, player1.address)).to.equal(BUY_IN);
+    });
+  });
 });

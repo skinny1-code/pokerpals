@@ -19,6 +19,7 @@ import { buildSidePots, awardPots, payoutsToShares } from "./sidePots.js";
 import { canRevealHand, canElectToShow } from "./reveal.js";
 import { chooseSeat } from "./seating.js";
 import { parseFrame, logSafe } from "./frame.js";
+import { createRoomAccess } from "./roomAccess.js";
 import { SUITS, RANKS, RV, makeDeck, shuffle, evalFive, compareHands, best7, bestOmaha } from "./handEval.js";
 
 // Prevent unhandled rejections from crashing the server
@@ -147,6 +148,7 @@ const ESCROW_ABI = [
   "function settle(uint256,uint256,address[],uint256[],bytes) external",
   "function getTableInfo(uint256 id) external view returns (uint256 tableId, uint256 buyInAmount, uint256 bigBlind, uint8 maxPlayers, uint8 gameType, uint8 status, uint256 potTotal, uint256 handNonce, uint8 playerCount)",
   "function getPlayerDeposit(uint256 tableId, address player) external view returns (uint256)",
+  "function tableRoom(uint256 tableId) external view returns (uint256)",
   "function cashOutNonce(uint256,address) external view returns (uint256)",
   "function cashOut(uint256 tableId, address player, uint256 amount, uint256 nonce, bytes sig) external",
   "function markHuman(address,bool) external",
@@ -195,6 +197,33 @@ const STAKING_ADDR = resolveAddr('STAKING', _depl?.contracts?.ChipsStaking,
 const stakingContract = STAKING_ADDR
   ? new ethers.Contract(STAKING_ADDR, ["function getTier(address) view returns (uint8)"], provider)
   : null;
+
+// ─── PRIVATE ROOMS (TableRegistry: NFT-gated access) ─────────────────────────
+// A table created with a roomId belongs to a TableRegistry room, and the escrow
+// refuses buyIn unless registry.canSit(roomId, player). The server reads the same
+// view so a player who cannot sit is told *why* when they open the table, and so
+// the lobby can show which room a table belongs to. The chain enforces; this
+// explains. See server/roomAccess.js.
+const TABLE_REGISTRY_ADDR = resolveAddr('TABLE_REGISTRY', _depl?.contracts?.TableRegistry,
+  process.env.NEXT_PUBLIC_TABLE_REGISTRY);
+const registryContract = TABLE_REGISTRY_ADDR
+  ? new ethers.Contract(TABLE_REGISTRY_ADDR, [
+      "function canSit(uint256 roomId, address player) view returns (bool)",
+      "function getRoom(uint256 roomId) view returns (tuple(uint256 id, address lessee, string name, address nftGate, uint256 minBuyIn, uint256 maxBuyIn, uint8 maxPlayers, uint8 gameType, bool isPublic, uint256 leaseExpiry, uint256 dailyRate, uint256 heldFunds))",
+    ], provider)
+  : null;
+const ERC721_META_ABI = ["function name() view returns (string)", "function symbol() view returns (string)"];
+const roomAccess = createRoomAccess({
+  escrow, registry: registryContract,
+  nftMeta: async (gate) => {
+    const nft = new ethers.Contract(gate, ERC721_META_ABI, provider);
+    const [name, symbol] = await Promise.all([
+      nft.name().catch(() => ''), nft.symbol().catch(() => ''),
+    ]);
+    return (name || symbol) ? { name, symbol } : null;
+  },
+});
+if (!registryContract) console.warn('[Server] TableRegistry address not set — room-gated tables will be treated as open by the server (the escrow still enforces the gate at buy-in).');
 
 // Tier lookups are cached briefly so seating a freeroll doesn't hammer the RPC.
 const tierCache = new Map(); // addrLower -> { tier, at }
@@ -678,6 +707,7 @@ class PokerTable {
       config:          this.config,
       creator:         this.creator ?? null,
       handNonce:       this.handNonce,
+      room:            roomAccess.publicRoom(this.room),
       anyLocked:  this.players.some(p => (p.cashoutLockedUntil ?? 0) > this.handNonce),
       players: this.players.map(p => ({
         addr:               p.addr,
@@ -869,7 +899,7 @@ const server = createServer((req, res) => {
   }
   if (req.url === '/tables') {
     const list = [...tables.values()].map(t => ({
-      id: String(t.id), name: t.name || null, config: t.config, seated: t.players.length, phase: t.phase, isFreeroll: !!t.isFreeroll, playMoney: !!t.playMoney,
+      id: String(t.id), name: t.name || null, config: t.config, seated: t.players.length, phase: t.phase, isFreeroll: !!t.isFreeroll, playMoney: !!t.playMoney, room: roomAccess.publicRoom(t.room),
     }));
     res.writeHead(200);
     res.end(JSON.stringify({ tables: list }));
@@ -1491,8 +1521,9 @@ wss.on('connection', (ws, req) => {
                 t.playMoney = false; // deposits come from escrow.getPlayerDeposit
                 t.handNonce = Number(info[7]);
                 t.isActive  = Number(info[5]) === 1; // TableStatus.Active = 1
+                t.room      = await roomAccess.roomForTable(tableId); // null for an open table
                 tables.set(tidKey, t);
-                console.log(`[Server] Loaded table ${tidKey} from chain`);
+                console.log(`[Server] Loaded table ${tidKey} from chain${t.room ? ` (room #${t.room.roomId}${t.room.nftGate ? ', NFT-gated' : ''})` : ''}`);
               } catch (e) {
                 console.error(`[Server] getTableInfo(${tidKey}) failed:`, e.message);
                 return send(ws, { type: 'ERROR', error: 'Table not found' });
@@ -1524,6 +1555,17 @@ wss.on('connection', (ws, req) => {
           // and never got to choose. Already-seated players skip this (handled
           // below as a reconnect), as do busted players waiting on a rebuy.
           const alreadySeated = t.players.some(p => p.addr === addr) || t.bustedSeats.has(addr);
+          // Private room: a wallet the registry would refuse at buy-in is told so
+          // now, instead of being handed a seat picker whose buy-in tx reverts.
+          // Only decided for a wallet with no deposit — a seated player who later
+          // sold their NFT keeps the seat the chain already let them buy.
+          if (t.room && !skipChainVerify && !alreadySeated && onChainDeposit === 0) {
+            const allowed = await roomAccess.canSit(t.room.roomId, addr);
+            if (!allowed) {
+              return send(ws, { type: 'ERROR', code: 'ROOM_ACCESS_DENIED',
+                room: roomAccess.publicRoom(t.room), error: roomAccess.denialMessage(t.room) });
+            }
+          }
           if (!alreadySeated && (onChainDeposit === 0 || seatIndex == null)) {
             const takenSeats = t.players.map(p => ({
               addr: p.addr, seatIndex: p.seatIndex, isBot: !!p.isBot,
@@ -1762,7 +1804,7 @@ wss.on('connection', (ws, req) => {
 
         case 'LIST_TABLES': {
           const list = [...tables.values()].map(t => ({
-            id: String(t.id), config: t.config, seated: t.players.length, phase: t.phase, name: t.name || null, isFreeroll: !!t.isFreeroll, playMoney: !!t.playMoney,
+            id: String(t.id), config: t.config, seated: t.players.length, phase: t.phase, name: t.name || null, isFreeroll: !!t.isFreeroll, playMoney: !!t.playMoney, room: roomAccess.publicRoom(t.room),
           }));
           send(ws, { type: 'TABLE_LIST', tables: list });
           break;

@@ -171,9 +171,13 @@ contract PokerEscrow is Ownable, ReentrancyGuard {
         if (t.players.length >= t.maxPlayers) revert TableFull(tableId);
         _checkNoDuplicateIdentity(t, msg.sender);
 
-        // Room access check: if this table is linked to a leased room, verify the player
+        // Room access check: a table linked to a leased room admits only players the
+        // registry approves (lease live + NFT gate). Fail closed: with the registry
+        // pointer unset, a room table used to skip the check and become open to
+        // everyone, which is the opposite of what a lessee paid for.
         uint256 roomId = tableRoom[tableId];
-        if (roomId != 0 && address(tableRegistry) != address(0)) {
+        if (roomId != 0) {
+            require(address(tableRegistry) != address(0), "Room registry unset");
             require(tableRegistry.canSit(roomId, msg.sender), "Room access denied");
         }
 

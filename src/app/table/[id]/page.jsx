@@ -537,7 +537,7 @@ function TablePageInner() {
   } : null);
 
   const {
-    gameState, handOver, wsStatus, wsError,
+    gameState, handOver, wsStatus, wsError, roomDenied,
     cashoutSig, setCashoutSig,
     cashoutRelay,
     cashoutLocked, tableLocked, refundAvailable,
@@ -737,6 +737,13 @@ function TablePageInner() {
         <span>›</span>
         <span style={{ color:'#8a8478' }}>
           Table #{id}
+          {gameState?.room && (
+            <span title={gameState.room.nftGate ? `NFT-gated: holders of ${gameState.room.collection?.name || gameState.room.nftGate}` : 'Private room'}
+              style={{ fontSize:9, fontWeight:800, letterSpacing:.8, color:'#c79bef', marginLeft:8, verticalAlign:'middle',
+                background:'rgba(160,108,212,.12)', border:'1px solid rgba(160,108,212,.36)', borderRadius:20, padding:'2px 8px' }}>
+              {gameState.room.nftGate ? '⬡ ' : '♛ '}{gameState.room.name || `Room #${gameState.room.roomId}`}
+            </span>
+          )}
           {gameState?.config && <span className="gold-text" style={{ fontWeight:700 }}> · {(gameState.config.bigBlind/2).toLocaleString()}/{gameState.config.bigBlind.toLocaleString()} SALOON</span>}
         </span>
         <div style={{ marginLeft:'auto' }}><StatusDot status={wsStatus} /></div>
@@ -756,7 +763,30 @@ function TablePageInner() {
           overflowY:'auto', position:'relative',
         }}>
           {/* Connecting placeholder */}
-          {wsStatus === 'disconnected' && !gameState && !seatPickerData && (
+          {/* Private room refused this wallet — the escrow would revert the buy-in,
+              so say why here instead of offering a seat. */}
+          {roomDenied && !gameState && (
+            <div className="glass-strong pop-in" style={{
+              maxWidth:460, margin:'40px auto 0', padding:'26px 24px', textAlign:'center',
+              border:'1px solid rgba(160,108,212,.36)', boxShadow:'var(--shadow-md), 0 0 28px rgba(160,108,212,.12)',
+            }}>
+              <div style={{ fontSize:34, color:'#c79bef', marginBottom:10 }}>⬡</div>
+              <div className="serif" style={{ fontSize:18, fontWeight:800, color:'var(--gold-pale)', marginBottom:8 }}>
+                {roomDenied.room?.name ? `"${roomDenied.room.name}" is a private room` : 'Private room'}
+              </div>
+              <div style={{ fontSize:12.5, color:'#a59f90', lineHeight:1.6, marginBottom:18 }}>{roomDenied.error}</div>
+              {roomDenied.room?.nftGate && (
+                <div style={{ fontSize:10, color:'#726d61', fontFamily:"'JetBrains Mono',monospace", marginBottom:16, wordBreak:'break-all' }}>
+                  Gate: {roomDenied.room.collection?.name || ''} {roomDenied.room.nftGate}
+                </div>
+              )}
+              <Link href="/rooms" className="btn btn-ghost" style={{ padding:'11px 22px', fontSize:12.5, textDecoration:'none', display:'inline-block' }}>
+                ← Back to Private Rooms
+              </Link>
+            </div>
+          )}
+
+          {wsStatus === 'disconnected' && !gameState && !seatPickerData && !roomDenied && (
             <div className="pop-in" style={{
               position:'absolute', top:'50%', left:'50%',
               transform:'translate(-50%,-50%)',

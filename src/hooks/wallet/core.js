@@ -88,6 +88,15 @@ export const CHIPS_ABI = [
 ];
 export const PPP_ABI = CHIPS_ABI; // kept for backwards compat
 
+// Minimal ERC-721 surface used to *describe* a room's NFT gate (TableRegistry.canSit
+// only ever calls balanceOf; name/symbol are for the lobby label).
+export const ERC721_META_ABI = [
+  { name:"name",      type:"function", stateMutability:"view", inputs:[], outputs:[{type:"string"}] },
+  { name:"symbol",    type:"function", stateMutability:"view", inputs:[], outputs:[{type:"string"}] },
+  { name:"balanceOf", type:"function", stateMutability:"view",
+    inputs:[{name:"owner",type:"address"}], outputs:[{type:"uint256"}] },
+];
+
 export const HAND_HISTORY_ABI = [
   { name:"getStats", type:"function", stateMutability:"view",
     inputs:[{name:"player",type:"address"}],
@@ -271,6 +280,8 @@ export const REGISTRY_ABI = [
     ], outputs:[{name:"roomId",type:"uint256"}] },
   { name:"getRoom", type:"function", stateMutability:"view",
     inputs:[{name:"roomId",type:"uint256"}], outputs:[{type:"tuple", components: ROOM_TUPLE_OUTPUTS}] },
+  { name:"canSit", type:"function", stateMutability:"view",
+    inputs:[{name:"roomId",type:"uint256"},{name:"player",type:"address"}], outputs:[{type:"bool"}] },
   { name:"getPublicRooms", type:"function", stateMutability:"view",
     inputs:[], outputs:[{type:"tuple[]", components: ROOM_TUPLE_OUTPUTS}] },
   { name:"RoomLeased", type:"event",

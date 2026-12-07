@@ -65,6 +65,7 @@ export function useTableSocket(tableId, tableConfig) {
   const [chatMessages,    setChatMessages]    = useState([]); // [{ addr, text, ts }]
   const [verifyStatus,    setVerifyStatus]    = useState('idle'); // idle | pending | done | error
   const [verifyFailures,  setVerifyFailures]  = useState([]);
+  const [roomDenied,      setRoomDenied]      = useState(null); // { room, error } — private room refused this wallet
   const wsRef           = useRef(null);
   const authCacheRef    = useRef(null);
   const challengeNonceRef = useRef(null); // kept so a rejected session pass can fall back to signing the same nonce
@@ -256,6 +257,12 @@ export function useTableSocket(tableId, tableConfig) {
             break;
           case 'ERROR':
             setWsError(msg.error);
+            if (msg.code === 'ROOM_ACCESS_DENIED') {
+              // The registry would refuse this wallet at buy-in; show why instead
+              // of a seat picker whose transaction can only revert.
+              setRoomDenied({ room: msg.room || null, error: msg.error });
+              setSeatPickerData(null);
+            }
             if (msg.error?.toLowerCase().includes('bot') || msg.error?.toLowerCase().includes('seat')) {
               setBotStatus('error');
             }
@@ -335,7 +342,7 @@ export function useTableSocket(tableId, tableConfig) {
   }, []);
 
   return {
-    gameState, handOver, tableList, wsStatus, wsError,
+    gameState, handOver, tableList, wsStatus, wsError, roomDenied,
     cashoutSig, setCashoutSig,
     cashoutRelay, setCashoutRelay,
     cashoutLocked, tableLocked, refundAvailable,

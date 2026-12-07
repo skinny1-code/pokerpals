@@ -251,7 +251,9 @@ export function useCreateTable() {
     if (receipt?.status === 'success') setStatus('confirmed');
   }, [receipt]);
 
-  const createTable = useCallback(async ({ buyIn, bigBlind, maxPlayers, gameType }) => {
+  // `roomId` links the table to a TableRegistry room (0 = open table): the escrow
+  // then refuses buyIn for any wallet the room's canSit() rejects.
+  const createTable = useCallback(async ({ buyIn, bigBlind, maxPlayers, gameType, roomId = 0 }) => {
     setErrorMsg(null);
     if (!address) { setErrorMsg('Connect your wallet first.'); return null; }
     if (!ESCROW)  { setErrorMsg('Contract not configured — run npm run setup:env and restart.'); return null; }
@@ -266,7 +268,7 @@ export function useCreateTable() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       const hash = await writeContractAsync({
         address: ESCROW, abi: ESCROW_ABI, functionName: 'createTable',
-        args: [buyInBN, bigBlindBN, maxPlayers, gameType, 0n],
+        args: [buyInBN, bigBlindBN, maxPlayers, gameType, BigInt(roomId || 0)],
         chainId: EXPECTED_CHAIN,
         ...feeOverrides,
       });

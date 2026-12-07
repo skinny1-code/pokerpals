@@ -2,10 +2,10 @@
 // Private room leasing (TableRegistry contract).
 
 import { useState, useCallback, useEffect, useMemo } from "react";
-import { useAccount, useWriteContract, useWaitForTransactionReceipt, usePublicClient, useReadContract } from "wagmi";
+import { useAccount, useWriteContract, useWaitForTransactionReceipt, usePublicClient, useReadContract, useReadContracts } from "wagmi";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import { parseUnits, formatUnits, isAddress } from "viem";
-import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, REGISTRY_ABI, TABLE_REGISTRY } from "./core";
+import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, REGISTRY_ABI, TABLE_REGISTRY, ERC721_META_ABI } from "./core";
 
 export function useTableRegistry() {
   const { address }            = useAccount();
@@ -90,4 +90,62 @@ export function useTableRegistry() {
   useEffect(() => { if (confirmed) refetchRooms(); }, [confirmed, refetchRooms]);
 
   return { weeklyFee, monthlyFee, publicRooms, leaseRoom, status, txHash, confirmed, errorMsg, refetchRooms };
+}
+
+// ─── NFT GATE PROBE ───────────────────────────────────────────────────────────
+// Describe an ERC-721 gate: collection name/symbol, whether `holder` owns one,
+// and whether the address even behaves like an ERC-721 (TableRegistry.canSit
+// only calls balanceOf, so a gate without it rejects everyone forever while the
+// lease fee is still charged). Pass gate = null to disable.
+//
+// Returns { gated, loading, name, symbol, balance (bigint|null), balanceOk, hasCode, failed }.
+// balanceOk / hasCode are tri-state: true / false / null (not checked yet).
+export function useNftGate(gate, holder) {
+  const publicClient = usePublicClient();
+  const enabled = !!gate && isAddress(gate) && gate !== '0x0000000000000000000000000000000000000000';
+  // balanceOf needs *some* address to probe with even when no wallet is connected.
+  const probeAddr = holder && isAddress(holder) ? holder : '0x000000000000000000000000000000000000dEaD';
+
+  const { data, isLoading, isError } = useReadContracts({
+    allowFailure: true,
+    contracts: enabled ? [
+      { address: gate, abi: ERC721_META_ABI, functionName: 'name' },
+      { address: gate, abi: ERC721_META_ABI, functionName: 'symbol' },
+      { address: gate, abi: ERC721_META_ABI, functionName: 'balanceOf', args: [probeAddr] },
+    ] : [],
+    query: { enabled, refetchInterval: 30_000, staleTime: 15_000 },
+  });
+
+  const [hasCode, setHasCode] = useState(null);
+  useEffect(() => {
+    setHasCode(null);
+    if (!enabled || !publicClient) return;
+    let live = true;
+    publicClient.getCode({ address: gate })
+      .then(code => { if (live) setHasCode(!!code && code !== '0x'); })
+      .catch(() => { if (live) setHasCode(null); });
+    return () => { live = false; };
+  }, [enabled, gate, publicClient]);
+
+  return useMemo(() => {
+    if (!enabled) return { gated: false, loading: false, name: '', symbol: '', balance: null, balanceOk: null, hasCode: null, failed: false };
+    const [n, sy, b] = data || [];
+    const name    = n?.status === 'success' ? String(n.result) : '';
+    const symbol  = sy?.status === 'success' ? String(sy.result) : '';
+    const balanceOk = !data ? null : b?.status === 'success';
+    const balance = b?.status === 'success' && holder ? BigInt(b.result) : null;
+    return { gated: true, loading: isLoading, name, symbol, balance, balanceOk, hasCode, failed: isError };
+  }, [enabled, data, isLoading, isError, hasCode, holder]);
+}
+
+// May `player` sit in `roomId` right now, per the registry (lease live + gate)?
+// This is the exact view PokerEscrow.buyIn consults. Returns true/false/null (unknown).
+export function useRoomAccess(roomId, player) {
+  const enabled = !!TABLE_REGISTRY && !!roomId && Number(roomId) > 0 && !!player && isAddress(player);
+  const { data, isLoading } = useReadContract({
+    address: TABLE_REGISTRY, abi: REGISTRY_ABI, functionName: 'canSit',
+    args: enabled ? [BigInt(roomId), player] : undefined,
+    query: { enabled, refetchInterval: 30_000 },
+  });
+  return { canSit: enabled && data !== undefined ? Boolean(data) : null, loading: isLoading };
 }

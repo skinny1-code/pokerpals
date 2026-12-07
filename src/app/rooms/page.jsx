@@ -1,9 +1,12 @@
 'use client';
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import WalletBar from '../../components/WalletBar';
+import CreateTableModal from '../../components/CreateTableModal';
 import { useAccount } from 'wagmi';
 import { isAddress } from 'viem';
-import { useTableRegistry } from '../../hooks/usePokerWallet';
+import { useTableRegistry, useNftGate, wsHttpUrl } from '../../hooks/usePokerWallet';
+import { describeGate, validateGateProbe, tablesInRoom, isGated } from '../../lib/roomGate';
 
 const ZERO_ADDR    = '0x0000000000000000000000000000000000000000';
 const GAME_LABEL    = { 0:"Hold'em", 1:'Omaha', 2:'Short Deck', 3:'Pineapple' };
@@ -34,10 +37,25 @@ function expiresIn(ts) {
   return `${h}h ${m}m`;
 }
 
-function RoomCard({ room, address }) {
+function RoomCard({ room, address, tables = [], onOpenTable }) {
   const [hov, setHov] = useState(false);
   const isMine   = address && room.lessee?.toLowerCase() === address.toLowerCase();
-  const isGated  = room.nftGate && room.nftGate !== ZERO_ADDR;
+  const gated    = isGated(room.nftGate);
+  const expired  = room.leaseExpiry * 1000 <= Date.now();
+
+  // Read the gate collection's name and whether this wallet holds one, so the
+  // card says "Holders of CannaCats (CCATS) — you hold 2" instead of a bare
+  // "NFT-GATED" badge that only resolves itself when a buy-in reverts.
+  const gate   = useNftGate(gated ? room.nftGate : null, address);
+  const access = describeGate({ gate: room.nftGate, name: gate.name, symbol: gate.symbol,
+    balance: gate.balance, connected: !!address, loading: gate.loading });
+  const liveTables = tablesInRoom(tables, room.id);
+  const canOpen = !!address && !expired && access.canSit !== false;
+  const openHint = !address ? 'Connect your wallet to open a table'
+    : expired ? 'Lease expired'
+    : access.canSit === false ? 'Only holders can sit here'
+    : access.canSit === null && gated ? 'Checking your wallet…'
+    : '';
 
   return (
     <div
@@ -85,11 +103,11 @@ function RoomCard({ room, address }) {
             </div>
             <div style={{ display:'flex', gap:7, alignItems:'center', flexWrap:'wrap' }}>
               <span style={{ fontSize:10.5, color:'var(--text-secondary)', fontWeight:600 }}>{GAME_LABEL[room.gameType] || 'NLH'}</span>
-              {isGated && (
-                <span style={{ fontSize:8, fontWeight:800, letterSpacing:.8, color:'#c79bef',
+              {gated && (
+                <span title={room.nftGate} style={{ fontSize:8, fontWeight:800, letterSpacing:.8, color:'#c79bef',
                   background:'rgba(160,108,212,.12)', border:'1px solid rgba(160,108,212,.36)',
-                  borderRadius:20, padding:'2px 8px' }}>
-                  ⬡ NFT-GATED
+                  borderRadius:20, padding:'2px 8px', maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+                  ⬡ {access.collection ? access.collection.toUpperCase() : 'NFT-GATED'}
                 </span>
               )}
               {isMine && (
@@ -132,8 +150,54 @@ function RoomCard({ room, address }) {
         </div>
       </div>
 
-      <div style={{ position:'relative', fontSize:10.5, color:'var(--text-muted)', fontWeight:600 }}>
-        Leased by {isMine ? 'you' : shortAddr(room.lessee)}
+      {gated && (
+        <div style={{ position:'relative', fontSize:11, lineHeight:1.5, padding:'8px 11px', borderRadius:9,
+          color: access.status === 'not-holder' ? '#f0675a' : access.status === 'holder' ? '#34d399' : '#c79bef',
+          background: access.status === 'not-holder' ? 'rgba(224,71,59,.08)' : access.status === 'holder' ? 'rgba(16,185,129,.08)' : 'rgba(160,108,212,.08)',
+          border: `1px solid ${access.status === 'not-holder' ? 'rgba(224,71,59,.3)' : access.status === 'holder' ? 'rgba(16,185,129,.3)' : 'rgba(160,108,212,.3)'}` }}>
+          {access.status === 'holder' ? '✓ ' : '⬡ '}{access.hint}
+        </div>
+      )}
+
+      {liveTables.length > 0 && (
+        <div style={{ position:'relative', display:'flex', flexDirection:'column', gap:6 }}>
+          <div style={{ fontSize:8.5, color:'var(--text-muted)', letterSpacing:1.5, fontWeight:800 }}>
+            LIVE TABLES · {liveTables.length}
+          </div>
+          {liveTables.slice(0, 4).map(t => {
+            const cfg = t.config || {};
+            const q = `?buyIn=${cfg.buyIn ?? ''}&bigBlind=${cfg.bigBlind ?? ''}&maxPlayers=${cfg.maxPlayers ?? ''}&gameType=${cfg.gameType ?? 0}`;
+            const live = t.phase && t.phase !== 'waiting';
+            return (
+              <Link key={t.id} href={`/table/${t.id}${q}`} style={{ textDecoration:'none' }}>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:10,
+                  background:'rgba(7,7,8,.6)', border:'1px solid var(--border)', borderRadius:9, padding:'8px 11px',
+                  fontSize:11, color:'var(--text-secondary)' }}>
+                  <span style={{ fontWeight:700, color:'var(--gold-pale)' }}>Table #{String(t.id).slice(0, 8)}</span>
+                  <span style={{ fontFamily:"'JetBrains Mono',monospace" }}>
+                    {cfg.bigBlind ? `${fmt(cfg.bigBlind / 2)}/${fmt(cfg.bigBlind)}` : ''} · {t.seated}/{cfg.maxPlayers ?? '?'}
+                    <span style={{ marginLeft:8, color: live ? '#34d399' : '#7d786c' }}>{live ? '● LIVE' : '○ open'}</span>
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+
+      <div style={{ position:'relative', display:'flex', alignItems:'center', justifyContent:'space-between', gap:10 }}>
+        <div style={{ fontSize:10.5, color:'var(--text-muted)', fontWeight:600 }}>
+          Leased by {isMine ? 'you' : shortAddr(room.lessee)}
+        </div>
+        <button
+          onClick={() => canOpen && onOpenTable?.(room)}
+          disabled={!canOpen}
+          title={openHint}
+          className="btn btn-gold"
+          style={{ padding:'8px 14px', fontSize:11.5, opacity: canOpen ? 1 : .45, cursor: canOpen ? 'pointer' : 'not-allowed' }}
+        >
+          ＋ Open a Table
+        </button>
       </div>
     </div>
   );
@@ -155,11 +219,18 @@ function LeaseRoomModal({ onClose, weeklyFee, monthlyFee, leaseRoom, status, err
   const presets = periodMode === 'weeks' ? WEEK_PRESETS : MONTH_PRESETS;
   const rate     = periodMode === 'weeks' ? weeklyFee : monthlyFee;
   const totalFee = (effectiveCount || 0) * rate;
-  const nftGateInvalid = nftGate.trim().length > 0 && !isAddress(nftGate.trim());
+  const gateText  = nftGate.trim();
+  const gateValid = gateText.length > 0 && isAddress(gateText);
+  // Probe the typed address live: a gate that is not an ERC-721 rejects every
+  // player forever (canSit reverts or returns false) while the lease fee is still
+  // taken, so the form refuses it the way the deployer refuses a bad stablecoin.
+  const probe = useNftGate(gateValid ? gateText : null, undefined);
+  const gateCheck = validateGateProbe({ input: nftGate, validAddress: gateValid, loading: probe.loading,
+    hasCode: probe.hasCode, balanceOk: probe.balanceOk, name: probe.name, symbol: probe.symbol });
 
   const busy = status === 'approving' || status === 'leasing';
   const countValid = effectiveCount > 0 && Number.isInteger(effectiveCount);
-  const canSubmit = !busy && !!name.trim() && countValid && !nftGateInvalid;
+  const canSubmit = !busy && !!name.trim() && countValid && gateCheck.ok;
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -343,11 +414,12 @@ function LeaseRoomModal({ onClose, weeklyFee, monthlyFee, leaseRoom, status, err
             className="input"
             style={{ width:'100%', padding:'11px 14px', boxSizing:'border-box', fontFamily:"'JetBrains Mono',monospace", fontSize:12 }}
           />
-          {nftGateInvalid && (
-            <div style={{ fontSize:11, color:'#f0675a', marginTop:8,
-              background:'rgba(224,71,59,.1)', border:'1px solid rgba(224,71,59,.32)',
-              borderRadius:10, padding:'8px 12px', lineHeight:1.4 }}>
-              Not a valid address — leave blank for an open room, or enter a valid 0x… contract address.
+          {gateCheck.level !== 'none' && (
+            <div style={{ fontSize:11, marginTop:8, borderRadius:10, padding:'8px 12px', lineHeight:1.4,
+              color: gateCheck.level === 'error' ? '#f0675a' : gateCheck.level === 'ok' ? '#34d399' : '#d9c08a',
+              background: gateCheck.level === 'error' ? 'rgba(224,71,59,.1)' : gateCheck.level === 'ok' ? 'rgba(16,185,129,.08)' : 'rgba(217,192,138,.08)',
+              border: `1px solid ${gateCheck.level === 'error' ? 'rgba(224,71,59,.32)' : gateCheck.level === 'ok' ? 'rgba(16,185,129,.3)' : 'rgba(217,192,138,.3)'}` }}>
+              {gateCheck.level === 'ok' ? '✓ ' : gateCheck.level === 'error' ? '✕ ' : '… '}{gateCheck.message}
             </div>
           )}
         </div>
@@ -384,7 +456,23 @@ export default function RoomsPage() {
   } = useTableRegistry();
 
   const [showLease, setShowLease] = useState(false);
+  const [openIn,    setOpenIn]    = useState(null); // room to open a table in
   const [filter, setFilter] = useState('all');
+
+  // Live tables from the game server, so each room lists the tables running
+  // inside it (the server tags every chain-loaded table with its room).
+  const [tableList, setTableList] = useState([]);
+  const serverBase = wsHttpUrl();
+  useEffect(() => {
+    const poll = () =>
+      fetch(`${serverBase}/tables`)
+        .then(r => r.json())
+        .then(d => setTableList(d.tables || []))
+        .catch(() => {});
+    poll();
+    const t = setInterval(poll, 8000);
+    return () => clearInterval(t);
+  }, [serverBase]);
 
   const filtered = publicRooms.filter(r => {
     if (filter === 'gated') return r.nftGate && r.nftGate !== ZERO_ADDR;
@@ -524,7 +612,7 @@ export default function RoomsPage() {
         {filtered.length > 0 && (
           <div style={{ display:'flex', flexDirection:'column', gap:12 }}>
             {filtered.map(r => (
-              <RoomCard key={r.id} room={r} address={address} />
+              <RoomCard key={r.id} room={r} address={address} tables={tableList} onOpenTable={setOpenIn} />
             ))}
           </div>
         )}
@@ -564,6 +652,7 @@ export default function RoomsPage() {
         )}
       </div>
 
+      {openIn && <CreateTableModal room={openIn} onClose={() => setOpenIn(null)} />}
       {showLease && (
         <LeaseRoomModal
           onClose={() => setShowLease(false)}
