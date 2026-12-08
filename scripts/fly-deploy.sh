@@ -48,24 +48,53 @@ if ! fly status --app pokerpals-server &>/dev/null 2>&1; then
   fly launch --no-deploy --name pokerpals-server --region iad --yes
 fi
 
-# ── 5. Set secrets ───────────────────────────────────────────────────────────
+# ── 5. Chain selection ───────────────────────────────────────────────────────
+# One value decides the RPC, the manifest and whether testnet bypasses may exist.
+CHAIN_ID="${CHAIN_ID:-${NEXT_PUBLIC_CHAIN_ID:-}}"
+[ -n "$CHAIN_ID" ] || { echo "❌ CHAIN_ID / NEXT_PUBLIC_CHAIN_ID not set in .env (4663 = Robinhood mainnet, 421614 = Arbitrum Sepolia)"; exit 1; }
+case "$CHAIN_ID" in
+  4663)   MANIFEST=robinhood;        RPC="${RPC_URL:-${ROBINHOOD_RPC:-https://rpc.mainnet.chain.robinhood.com}}"; MAINNET=1 ;;
+  46630)  MANIFEST=robinhoodTestnet; RPC="${RPC_URL:-${ROBINHOOD_TESTNET_RPC:-https://rpc.testnet.chain.robinhood.com}}"; MAINNET=0 ;;
+  421614) MANIFEST=arbitrumSepolia;  RPC="${RPC_URL:-${ARB_SEPOLIA_RPC:-https://sepolia-rollup.arbitrum.io/rpc}}"; MAINNET=0 ;;
+  42161)  MANIFEST=arbitrum;         RPC="${RPC_URL:-${ARB_RPC:-https://arb1.arbitrum.io/rpc}}"; MAINNET=1 ;;
+  *) echo "❌ Unknown CHAIN_ID $CHAIN_ID"; exit 1 ;;
+esac
+# The server reads contract addresses from the committed manifest for this chain
+# (it wins over secrets, which rot across redeploys). It must exist and be committed.
+[ -f "deployments/${MANIFEST}.json" ] || { echo "❌ deployments/${MANIFEST}.json missing — run the deploy for chain $CHAIN_ID and commit the manifest"; exit 1; }
+git ls-files --error-unmatch "deployments/${MANIFEST}.json" >/dev/null 2>&1 || { echo "❌ deployments/${MANIFEST}.json is not committed — fly deploy ships the git tree"; exit 1; }
+
+# Testnet bypasses: never on a real-money chain. The server also refuses to boot
+# with them set on mainnet, but fail here first, before a machine is replaced.
+if [ "$MAINNET" = "1" ]; then
+  SKIP_CHAIN=false; SKIP_HUMAN=false
+  for f in TESTNET_SKIP_CHAIN_VERIFY TESTNET_SKIP_HUMAN_CHECK ENABLE_WS_BOTS; do
+    if [ "${!f:-}" = "true" ]; then echo "❌ $f=true in .env but CHAIN_ID $CHAIN_ID is a real-money chain. Unset it."; exit 1; fi
+  done
+else
+  SKIP_CHAIN="${TESTNET_SKIP_CHAIN_VERIFY:-true}"; SKIP_HUMAN="${TESTNET_SKIP_HUMAN_CHECK:-true}"
+fi
+echo "Chain $CHAIN_ID → manifest deployments/${MANIFEST}.json, RPC ${RPC%%\?*}"
+
+# ── 6. Set secrets ───────────────────────────────────────────────────────────
 echo "Setting Fly secrets..."
 fly secrets set \
   OPERATOR_PRIVATE_KEY="${OPERATOR_PRIVATE_KEY}" \
-  OPS_WALLET_KEY="${OPS_WALLET_KEY}" \
-  ANTIBOT_ORACLE_KEY="${ANTIBOT_ORACLE_KEY}" \
-  ARB_SEPOLIA_RPC="${ARB_SEPOLIA_RPC}" \
-  NEXT_PUBLIC_CHIPS_TOKEN="${NEXT_PUBLIC_CHIPS_TOKEN}" \
-  NEXT_PUBLIC_ESCROW="${NEXT_PUBLIC_ESCROW}" \
-  NEXT_PUBLIC_STAKING="${NEXT_PUBLIC_STAKING}" \
-  NEXT_PUBLIC_REFERRAL="${NEXT_PUBLIC_REFERRAL}" \
-  NEXT_PUBLIC_TOURNAMENT="${NEXT_PUBLIC_TOURNAMENT}" \
-  NEXT_PUBLIC_TABLE_REGISTRY="${NEXT_PUBLIC_TABLE_REGISTRY}" \
-  TESTNET_SKIP_CHAIN_VERIFY="${TESTNET_SKIP_CHAIN_VERIFY:-true}" \
-  TESTNET_SKIP_HUMAN_CHECK="${TESTNET_SKIP_HUMAN_CHECK:-true}" \
+  ANTIBOT_ORACLE_KEY="${ANTIBOT_ORACLE_KEY:-}" \
+  CHAIN_ID="${CHAIN_ID}" \
+  RPC_URL="${RPC}" \
+  FRONTEND_ORIGIN="${FRONTEND_ORIGIN:-}" \
+  SPONSOR_CASHOUT="${SPONSOR_CASHOUT:-true}" \
+  TESTNET_SKIP_CHAIN_VERIFY="${SKIP_CHAIN}" \
+  TESTNET_SKIP_HUMAN_CHECK="${SKIP_HUMAN}" \
   --app pokerpals-server
+# Stale per-contract address secrets from earlier generations would only produce
+# "differs from manifest" warnings; clear them so the manifest is the one source.
+fly secrets unset ARB_SEPOLIA_RPC NEXT_PUBLIC_CHIPS_TOKEN NEXT_PUBLIC_ESCROW NEXT_PUBLIC_STAKING \
+  NEXT_PUBLIC_REFERRAL NEXT_PUBLIC_TOURNAMENT NEXT_PUBLIC_TABLE_REGISTRY OPS_WALLET_KEY \
+  --app pokerpals-server 2>/dev/null || true
 
-# ── 6. Deploy ─────────────────────────────────────────────────────────────────
+# ── 7. Deploy ─────────────────────────────────────────────────────────────────
 echo "Deploying..."
 fly deploy --app pokerpals-server
 

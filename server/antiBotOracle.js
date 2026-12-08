@@ -3,11 +3,26 @@
 // Calls PokerEscrow.markHuman() when a player passes all checks
 
 import { ethers } from "ethers";
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { join, dirname } from "path";
+import { resolveChainId, pickRpcUrl, pickManifest } from "./chainConfig.js";
 // Node 18+ provides a global fetch (WHATWG); no node-fetch needed.
 
-const RPC_URL        = process.env.ARB_SEPOLIA_RPC || process.env.ARB_RPC || process.env.RPC_URL;
+// Same chain selection as the game server: CHAIN_ID decides the RPC (RPC_URL
+// overrides) and the deployment manifest, which wins over address env vars.
+// The old fallback chain ignored ROBINHOOD_RPC entirely, and the escrow address
+// came only from NEXT_PUBLIC_ESCROW — a secret the Fly deploy now clears in
+// favour of the committed manifest, which would have thrown at import here.
+const _oracleDir  = dirname(fileURLToPath(import.meta.url));
+const _chainId    = resolveChainId(process.env);
+const _manifest   = pickManifest((net) => {
+  try { return JSON.parse(readFileSync(join(_oracleDir, `../deployments/${net}.json`), "utf8")); } catch { return null; }
+}, _chainId).manifest;
+const RPC_URL        = pickRpcUrl(process.env, _chainId).url;
 const OPERATOR_KEY   = process.env.OPERATOR_PRIVATE_KEY;
-const ESCROW_ADDR    = process.env.NEXT_PUBLIC_ESCROW || process.env.ESCROW_ADDRESS;
+const ESCROW_ADDR    = _manifest?.contracts?.PokerEscrow || process.env.NEXT_PUBLIC_ESCROW || process.env.ESCROW_ADDRESS;
+if (!ESCROW_ADDR) throw new Error("[Oracle] PokerEscrow address unknown: no deployment manifest for CHAIN_ID and NEXT_PUBLIC_ESCROW unset");
 const PASSPORT_API   = process.env.GITCOIN_PASSPORT_API;
 const SCORER_ID      = process.env.GITCOIN_SCORER_ID;
 const ALCHEMY_API    = process.env.ALCHEMY_API_KEY;
