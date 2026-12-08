@@ -20,6 +20,7 @@ import { canRevealHand, canElectToShow } from "./reveal.js";
 import { chooseSeat } from "./seating.js";
 import { parseFrame, logSafe } from "./frame.js";
 import { createRoomAccess } from "./roomAccess.js";
+import { resolveChainId, chainInfo, pickRpcUrl, pickManifest, checkTestnetFlags } from "./chainConfig.js";
 import { SUITS, RANKS, RV, makeDeck, shuffle, evalFive, compareHands, best7, bestOmaha } from "./handEval.js";
 
 // Prevent unhandled rejections from crashing the server
@@ -28,12 +29,32 @@ process.on('unhandledRejection',   e => console.error('[Server] unhandledRejecti
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-function loadDeployment() {
+// One CHAIN_ID decides the RPC, the deployment manifest and whether testnet
+// bypasses may exist (server/chainConfig.js). The manifest used to be hard-coded
+// to deployments/arbitrumSepolia.json — a mainnet box would have driven testnet
+// contract addresses over a mainnet RPC, since the manifest wins over env.
+const BOOT_CHAIN_ID = resolveChainId(process.env);
+function readManifest(networkName) {
   try {
-    return JSON.parse(readFileSync(join(__dirname, "../deployments/arbitrumSepolia.json"), "utf8"));
+    return JSON.parse(readFileSync(join(__dirname, `../deployments/${networkName}.json`), "utf8"));
   } catch { return null; }
 }
-const _depl = loadDeployment();
+const _manifestPick = pickManifest(readManifest, BOOT_CHAIN_ID);
+const _depl = _manifestPick.manifest;
+if (BOOT_CHAIN_ID == null) {
+  console.warn('[Server] ⚠️  CHAIN_ID is not set — using legacy defaults (Arbitrum Sepolia manifest/RPC). Set CHAIN_ID explicitly; mainnet requires it.');
+}
+if (!_depl) {
+  console.warn(`[Server] no deployment manifest: ${_manifestPick.reason}`);
+} else {
+  console.log(`[Server] deployment manifest: deployments/${_manifestPick.network}.json (chainId ${_depl.chainId ?? '?'})`);
+}
+if (BOOT_CHAIN_ID != null && !_depl && !chainInfo(BOOT_CHAIN_ID)?.testnet && chainInfo(BOOT_CHAIN_ID)) {
+  // A real-money chain with no matching manifest: the env-var fallbacks below
+  // are exactly the stale-secret path the manifest exists to prevent.
+  console.error(`[Server] FATAL: ${_manifestPick.reason}`);
+  process.exit(1);
+}
 
 const PORT         = process.env.PORT || 4000;
 const OPERATOR_KEY = process.env.OPERATOR_PRIVATE_KEY;
@@ -54,7 +75,10 @@ function resolveAddr(name, manifestValue, ...envValues) {
 }
 const ESCROW_ADDR  = resolveAddr('ESCROW', _depl?.contracts?.PokerEscrow,
   process.env.NEXT_PUBLIC_ESCROW, process.env.ESCROW_ADDRESS);
-const RPC_URL      = process.env.ARB_SEPOLIA_RPC || process.env.ARB_RPC || process.env.RPC_URL || "https://arb1.arbitrum.io/rpc";
+const _rpcPick = pickRpcUrl(process.env, BOOT_CHAIN_ID);
+const RPC_URL  = _rpcPick.url;
+if (!RPC_URL) { console.error(`[Server] FATAL: no RPC for CHAIN_ID ${BOOT_CHAIN_ID} — set RPC_URL`); process.exit(1); }
+console.log(`[Server] RPC: ${_rpcPick.source}${_rpcPick.legacy ? ' (legacy fallback — set CHAIN_ID)' : ''} for ${chainInfo(BOOT_CHAIN_ID)?.name || `chain ${BOOT_CHAIN_ID ?? 'unset'}`}`);
 
 if (!ESCROW_ADDR) { console.error('[Server] FATAL: ESCROW_ADDR not set — add NEXT_PUBLIC_ESCROW to secrets or deploy first'); process.exit(1); }
 if (!OPERATOR_KEY) { console.error('[Server] FATAL: OPERATOR_PRIVATE_KEY not set in secrets'); process.exit(1); }
@@ -132,12 +156,13 @@ setInterval(checkOperatorGas, Number(process.env.GAS_CHECK_INTERVAL_MS) || 10 * 
 
 // SECURITY: these flags disable on-chain buy-in verification and must be OFF on
 // mainnet. Warn loudly at boot so a testnet config can't silently ship to prod.
-if (process.env.TESTNET_SKIP_CHAIN_VERIFY === 'true' || process.env.TESTNET_SKIP_HUMAN_CHECK === 'true') {
-  console.warn('[Server] ⚠️  TESTNET bypass flags are ON (TESTNET_SKIP_CHAIN_VERIFY / ' +
-    'TESTNET_SKIP_HUMAN_CHECK). On-chain deposits are NOT verified. NEVER run this on mainnet.');
-}
-if (process.env.ENABLE_WS_BOTS === 'true') {
-  console.warn('[Server] ⚠️  ENABLE_WS_BOTS is ON — bots can be seated on real-money tables. Disable for mainnet.');
+// On a real-money chain the process refuses to start with any of them set; a
+// server that skips deposit verification signs real cashouts for chips nobody
+// deposited, and that is not a warning-sized mistake.
+{
+  const flagCheck = checkTestnetFlags(process.env, BOOT_CHAIN_ID);
+  if (flagCheck.fatal) { console.error(`[Server] FATAL: ${flagCheck.message}`); process.exit(1); }
+  if (!flagCheck.ok)   console.warn(`[Server] ⚠️  ${flagCheck.message}`);
 }
 
 // ─── IN-PROCESS BOT ──────────────────────────────────────────────────────────

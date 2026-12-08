@@ -106,12 +106,28 @@ match the native compiler byte for byte. Compile, then deploy.
 
 ## 5. Deploy the servers with the new secrets
 
-- Fly: `OPERATOR_PRIVATE_KEY`, RPC, `CHAIN_ID=4663`, `FRONTEND_ORIGIN`
-- Vercel: `NEXT_PUBLIC_*` only. No private key belongs in the frontend
-  environment — `/api/verify` was deleted so `DEPLOYER_KEY` is no longer needed
-  there at all
-- Oracle process: `ANTIBOT_ORACLE` key, Alchemy and Gitcoin credentials
-- `TESTNET_SKIP_HUMAN_CHECK` must be **false** or unset
+**Commit `deployments/robinhood.json` first.** Both the frontend build and the
+game server read contract addresses from the committed manifest for their
+chain, and the manifest wins over any env var (dashboard secrets rot across
+redeploys; the manifest ships with every code deploy). The server picks the
+manifest by `CHAIN_ID` and refuses to start on a real-money chain without one —
+it will never fall back to another network's addresses.
+
+- Fly (`ENV_PASSPHRASE=… bash scripts/fly-deploy.sh` with `NEXT_PUBLIC_CHAIN_ID=4663`
+  in `.env`): the script sets `CHAIN_ID`, `RPC_URL` (from `ROBINHOOD_RPC`),
+  `OPERATOR_PRIVATE_KEY`, `FRONTEND_ORIGIN`, and clears the old per-contract
+  address secrets. It refuses to run if `TESTNET_SKIP_CHAIN_VERIFY`,
+  `TESTNET_SKIP_HUMAN_CHECK` or `ENABLE_WS_BOTS` is true in `.env` on a
+  real-money chain — and the server refuses to boot with them regardless.
+- Vercel: `NEXT_PUBLIC_CHAIN_ID=4663`, `NEXT_PUBLIC_WS_URL`, `NEXT_PUBLIC_APP_URL`,
+  `NEXT_PUBLIC_WC_PROJECT_ID`; contract addresses come from the committed
+  manifest. No private key belongs in the frontend environment — `/api/verify`
+  was deleted so `DEPLOYER_KEY` is no longer needed there at all. Remove any
+  stale `NEXT_PUBLIC_ESCROW`-style vars left from testnet.
+- Oracle process: `CHAIN_ID=4663`, `OPERATOR_PRIVATE_KEY` (it calls `markHuman`
+  as the anti-bot oracle role), Alchemy and Gitcoin credentials
+- `TESTNET_SKIP_HUMAN_CHECK` / `TESTNET_SKIP_CHAIN_VERIFY` / `ENABLE_WS_BOTS`
+  must be **false** or unset
 
 Play one real hand end to end, and cash out, before opening it to anyone.
 
