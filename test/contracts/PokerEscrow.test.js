@@ -37,11 +37,11 @@ async function expectNotReverted(promise) {
 }
 
 // settle/cashout digests must match PokerEscrow's chainId + contract binding.
-async function settleDigest(ethers, escrow, tableId, handNonce, winners, shares) {
+async function settleDigest(ethers, escrow, tableId, handNonce, potAmount, winners, shares) {
   const { chainId } = await ethers.provider.getNetwork();
   return ethers.solidityPackedKeccak256(
-    ["uint256","address","uint256","uint256","address[]","uint256[]"],
-    [chainId, await escrow.getAddress(), tableId, handNonce, winners, shares]
+    ["uint256","address","uint256","uint256","uint256","address[]","uint256[]"],
+    [chainId, await escrow.getAddress(), tableId, handNonce, potAmount, winners, shares]
   );
 }
 async function cashoutDigest(ethers, escrow, tableId, player, amount, nonce) {
@@ -59,6 +59,9 @@ describe("PokerEscrow", () => {
   const BUY_IN = parseUnits("1000", 18);
   const BB     = parseUnits("10",   18);
   const FEE    = parseUnits("2",    18);
+  // settle() now takes the hand pot explicitly. These tests settle the whole
+  // table escrow (2 seats), which is what the old implicit behaviour paid out.
+  const POT    = BUY_IN * 2n;
 
   beforeEach(async () => {
     ({ ethers } = await network.create());
@@ -93,7 +96,7 @@ describe("PokerEscrow", () => {
 
     // createTable()/buyIn() gate on PokerHandle.isHandleEligible — give the
     // table-creating/buying-in signers a handle via the owner-only reserveHandle()
-    // (no CHIPS cost, no humanVerified requirement, mirrors the migration scripts).
+    // (no SALOON cost, no humanVerified requirement, mirrors the migration scripts).
     const Renderer = await ethers.getContractFactory("HandleRenderer");
     const renderer = await Renderer.deploy();
     const Handle = await ethers.getContractFactory("PokerHandle");
@@ -204,10 +207,10 @@ describe("PokerEscrow", () => {
     const handNonce = 0n;
     const winners  = [player1.address];
     const shares   = [1000n];
-    const digest   = await settleDigest(ethers, escrow, tableId, handNonce, winners, shares);
+    const digest   = await settleDigest(ethers, escrow, tableId, handNonce, POT, winners, shares);
     const sig = await operator.signMessage(ethers.getBytes(digest));
 
-    await escrow.connect(player1).settle(tableId, handNonce, winners, shares, sig);
+    await escrow.connect(player1).settle(tableId, handNonce, POT, winners, shares, sig);
 
     const burnAfter  = await token.totalSupply();
     const stakAfter  = await token.balanceOf(stakingAddr);
@@ -240,9 +243,9 @@ describe("PokerEscrow", () => {
 
     const tableId = 1n; const handNonce = 0n;
     const winners = [player1.address]; const shares = [1000n];
-    const digest = await settleDigest(ethers, escrow, tableId, handNonce, winners, shares);
+    const digest = await settleDigest(ethers, escrow, tableId, handNonce, POT, winners, shares);
     const sig = await operator.signMessage(ethers.getBytes(digest));
-    await escrow.connect(player1).settle(tableId, handNonce, winners, shares, sig);
+    await escrow.connect(player1).settle(tableId, handNonce, POT, winners, shares, sig);
 
     const balAfter = await token.balanceOf(player1.address);
     expect(balAfter - balBefore).to.equal(netPot);
@@ -258,12 +261,12 @@ describe("PokerEscrow", () => {
 
     const tableId = 1n; const handNonce = 0n;
     const winners = [player1.address]; const shares = [1000n];
-    const digest = await settleDigest(ethers, escrow, tableId, handNonce, winners, shares);
+    const digest = await settleDigest(ethers, escrow, tableId, handNonce, POT, winners, shares);
     const sig = await operator.signMessage(ethers.getBytes(digest));
-    await escrow.connect(player1).settle(tableId, handNonce, winners, shares, sig);
+    await escrow.connect(player1).settle(tableId, handNonce, POT, winners, shares, sig);
 
     await expectReverted(
-      escrow.connect(player1).settle(tableId, handNonce, winners, shares, sig)
+      escrow.connect(player1).settle(tableId, handNonce, POT, winners, shares, sig)
     );
   });
 
@@ -350,24 +353,58 @@ describe("PokerEscrow", () => {
 
     // Signature bound to a DIFFERENT chain id (e.g. a testnet sig) must not verify.
     const wrongChain = ethers.solidityPackedKeccak256(
-      ["uint256","address","uint256","uint256","address[]","uint256[]"],
-      [chainId + 1n, escrowAddr, tableId, handNonce, winners, shares]
+      ["uint256","address","uint256","uint256","uint256","address[]","uint256[]"],
+      [chainId + 1n, escrowAddr, tableId, handNonce, POT, winners, shares]
     );
     await expectReverted(escrow.connect(player1).settle(
-      tableId, handNonce, winners, shares, await operator.signMessage(ethers.getBytes(wrongChain))));
+      tableId, handNonce, POT, winners, shares, await operator.signMessage(ethers.getBytes(wrongChain))));
 
     // Signature bound to a DIFFERENT contract address must not verify.
     const wrongAddr = ethers.solidityPackedKeccak256(
-      ["uint256","address","uint256","uint256","address[]","uint256[]"],
-      [chainId, player2.address, tableId, handNonce, winners, shares]
+      ["uint256","address","uint256","uint256","uint256","address[]","uint256[]"],
+      [chainId, player2.address, tableId, handNonce, POT, winners, shares]
     );
     await expectReverted(escrow.connect(player1).settle(
-      tableId, handNonce, winners, shares, await operator.signMessage(ethers.getBytes(wrongAddr))));
+      tableId, handNonce, POT, winners, shares, await operator.signMessage(ethers.getBytes(wrongAddr))));
 
     // The correctly-bound signature still settles.
-    const good = await settleDigest(ethers, escrow, tableId, handNonce, winners, shares);
+    const good = await settleDigest(ethers, escrow, tableId, handNonce, POT, winners, shares);
     await expectNotReverted(escrow.connect(player1).settle(
-      tableId, handNonce, winners, shares, await operator.signMessage(ethers.getBytes(good))));
+      tableId, handNonce, POT, winners, shares, await operator.signMessage(ethers.getBytes(good))));
+  });
+
+  it("settle: cannot sweep the whole table escrow with one hand's pot", async () => {
+    const escrowAddr = await escrow.getAddress();
+    await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+    await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+    await escrow.connect(player1).buyIn(1);
+    await token.connect(player2).approve(escrowAddr, BUY_IN + FEE);
+    await escrow.connect(player2).buyIn(1);
+
+    const tableId = 1n, handNonce = 0n;
+    const winners = [player1.address], shares = [1000n];
+    const smallPot = BB * 2n;                       // a blind-sized pot
+
+    // Signing a small pot must pay out ~that pot, NOT potTotal (both buy-ins).
+    const before = await token.balanceOf(player1.address);
+    const d = await settleDigest(ethers, escrow, tableId, handNonce, smallPot, winners, shares);
+    await escrow.connect(player1).settle(
+      tableId, handNonce, smallPot, winners, shares,
+      await operator.signMessage(ethers.getBytes(d)));
+    const gained = await token.balanceOf(player1.address) - before;
+    expect(gained < BUY_IN).to.equal(true);          // did NOT take the table
+    expect(gained > 0n).to.equal(true);
+
+    // The rest of the escrow survives, so the other player can still be paid.
+    const info = await escrow.getTableInfo(tableId);
+    expect(info.potTotal >= BUY_IN).to.equal(true);
+
+    // And a pot larger than the table escrow is rejected outright.
+    const huge = POT * 10n;
+    const d2 = await settleDigest(ethers, escrow, tableId, 1n, huge, winners, shares);
+    await expectReverted(escrow.connect(player1).settle(
+      tableId, 1n, huge, winners, shares,
+      await operator.signMessage(ethers.getBytes(d2))), "Bad pot");
   });
 
   // ─── rakeback ───────────────────────────────────────────────────────────────
@@ -387,9 +424,9 @@ describe("PokerEscrow", () => {
 
     const tableId = 1n; const handNonce = 0n;
     const winners = [player1.address]; const shares = [1000n];
-    const digest = await settleDigest(ethers, escrow, tableId, handNonce, winners, shares);
+    const digest = await settleDigest(ethers, escrow, tableId, handNonce, POT, winners, shares);
     const sig = await operator.signMessage(ethers.getBytes(digest));
-    await escrow.connect(player1).settle(tableId, handNonce, winners, shares, sig);
+    await escrow.connect(player1).settle(tableId, handNonce, POT, winners, shares, sig);
 
     const accrued = await escrow.rakebackAccrued(player1.address);
     expect(accrued > 0n).to.equal(true);
@@ -439,5 +476,104 @@ describe("PokerEscrow", () => {
     await token.transfer(operator.address, BUY_IN + FEE);
     await token.connect(operator).approve(escrowAddr, BUY_IN + FEE);
     await expectReverted(escrow.connect(operator).buyIn(1));
+  });
+  // ── Private rooms: escrow enforces TableRegistry.canSit at buy-in ──────────
+  // createTable(…, roomId) links a table to a registry room; buyIn must then
+  // refuse any wallet the room's gate rejects. This is the only on-chain point
+  // where an NFT-gated room is actually enforced for real money, so it is
+  // tested here rather than only on the registry's canSit() view.
+  describe("room-linked tables", () => {
+    let registry, nft, roomId;
+
+    beforeEach(async () => {
+      const Registry = await ethers.getContractFactory("TableRegistry");
+      registry = await Registry.deploy(await token.getAddress(), owner.address, await staking.getAddress());
+      await staking.setYieldSource(await registry.getAddress(), true);
+      await kingsPool.setAuthorized(await registry.getAddress(), true);
+      await registry.setKingsPool(await kingsPool.getAddress());
+      await escrow.setTableRegistry(await registry.getAddress());
+
+      const MockNFT = await ethers.getContractFactory("MockNFT");
+      nft = await MockNFT.deploy("CannaCats", "CCATS");
+      await nft.mint(player1.address);              // player1 holds one, player2 does not
+
+      // Owner leases a one-week room gated on the NFT (fee comes out of owner's float).
+      await token.approve(await registry.getAddress(), await registry.weeklyFee());
+      await registry.leaseRoom(1, await nft.getAddress(), 0, 0, 2, 0, true, "Cat Lounge");
+      roomId = 1n;
+    });
+
+    it("records the room on the table and leaves open tables unlinked", async () => {
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      expect(await escrow.tableRoom(1)).to.equal(roomId);
+      expect(await escrow.tableRoom(2)).to.equal(0n);
+    });
+
+    it("lets a gate holder buy in and refuses a non-holder", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await escrow.connect(player1).buyIn(1);
+      expect(await escrow.getPlayerDeposit(1, player1.address)).to.equal(BUY_IN);
+
+      await token.connect(player2).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+      expect(await escrow.getPlayerDeposit(1, player2.address)).to.equal(0n);
+    });
+
+    it("access follows the NFT: selling it hands the seat right to the buyer", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await token.connect(player2).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+
+      await nft.connect(player1).transferFrom(player1.address, player2.address, 1);
+      await escrow.connect(player2).buyIn(1);
+      expect(await escrow.getPlayerDeposit(1, player2.address)).to.equal(BUY_IN);
+
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("the same wallet can still sit at an open table", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      await token.connect(player2).approve(escrowAddr, (BUY_IN + FEE) * 2n);
+      await expectReverted(escrow.connect(player2).buyIn(1), "Room access denied");
+      await escrow.connect(player2).buyIn(2);
+      expect(await escrow.getPlayerDeposit(2, player2.address)).to.equal(BUY_IN);
+    });
+
+    it("a table linked to an unleased room admits nobody", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, 42n);   // no such room
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("an expired lease closes the room to new buy-ins, holders included", async () => {
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await ethers.provider.send("evm_increaseTime", [8 * 24 * 3600]);
+      await ethers.provider.send("evm_mine", []);
+      await token.connect(player1).approve(escrowAddr, BUY_IN + FEE);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room access denied");
+    });
+
+    it("fails closed when the registry pointer is unset — room tables do not become open", async () => {
+      // Before this guard, `if (roomId != 0 && address(tableRegistry) != address(0))`
+      // skipped the check entirely with the pointer cleared, so every room table
+      // silently admitted everyone. An owner mistake must not void every lessee's gate.
+      const escrowAddr = await escrow.getAddress();
+      await escrow.createTable(BUY_IN, BB, 2, 0, roomId);
+      await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+      await escrow.setTableRegistry(ethers.ZeroAddress);
+      await token.connect(player1).approve(escrowAddr, (BUY_IN + FEE) * 2n);
+      await expectReverted(escrow.connect(player1).buyIn(1), "Room registry unset");
+      await escrow.connect(player1).buyIn(2); // open tables are unaffected
+      expect(await escrow.getPlayerDeposit(2, player1.address)).to.equal(BUY_IN);
+    });
   });
 });

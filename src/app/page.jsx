@@ -1,10 +1,10 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import WalletBar from '../components/WalletBar';
+import CreateTableModal from '../components/CreateTableModal';
 import { useAccount } from 'wagmi';
-import { useCreateTable, wsHttpUrl } from '../hooks/usePokerWallet';
+import { wsHttpUrl } from '../hooks/usePokerWallet';
 
 const GAME_LABEL = { 0:"No Limit Hold'em", 1:'Pot Limit Omaha' };
 
@@ -100,6 +100,14 @@ function TableCard({ table, preview }) {
               {table.name || `Table #${String(table.id).slice(0,8)}`}
             </span>
             <StatusBadge phase={phase} />
+            {table.room && (
+              <span title={table.room.nftGate ? 'NFT-gated private room' : 'Private room'} style={{
+                fontSize:8, fontWeight:800, letterSpacing:.8, color:'#c79bef', whiteSpace:'nowrap',
+                background:'rgba(160,108,212,.12)', border:'1px solid rgba(160,108,212,.36)',
+                borderRadius:20, padding:'2px 8px' }}>
+                {table.room.nftGate ? '⬡ ' : '♛ '}{table.room.name || `ROOM #${table.room.roomId}`}
+              </span>
+            )}
           </div>
           <div style={{ display:'flex', gap:8, alignItems:'center', fontSize:11, color:'#7d786c' }}>
             <span className="hide-mobile">{GAME_LABEL[gameType]}</span>
@@ -146,158 +154,6 @@ function TableCard({ table, preview }) {
     <Link href={`/table/${table.id}${q}`} style={{ textDecoration:'none', display:'block' }}>
       {cardDiv}
     </Link>
-  );
-}
-
-const BLINDS_PRESETS = [10, 20, 50, 100, 200];
-const GAME_OPTIONS   = [{ v:0, label:"No Limit Hold'em" }, { v:1, label:'Pot Limit Omaha' }];
-
-function CreateTableModal({ onClose }) {
-  const router = useRouter();
-  const { createTable, status, newTableId, errorMsg } = useCreateTable();
-
-  const [gameType,   setGameType]   = useState(0);
-  const [bigBlind,   setBigBlind]   = useState(20);
-  const [customBB,   setCustomBB]   = useState('');
-  const [buyIn,      setBuyIn]      = useState(2000);
-  const [maxPlayers, setMaxPlayers] = useState(6);
-
-  const effectiveBB = customBB ? Number(customBB) : bigBlind;
-
-  useEffect(() => { if (!customBB) setBuyIn(effectiveBB * 100); }, [effectiveBB]);
-  useEffect(() => {
-    if (newTableId) {
-      const q = `?buyIn=${buyIn}&bigBlind=${effectiveBB}&maxPlayers=${maxPlayers}&gameType=${gameType}`;
-      router.push(`/table/${newTableId}${q}`);
-    }
-  }, [newTableId]);
-
-  const handleSubmit = () => {
-    if (!effectiveBB || !buyIn || buyIn < effectiveBB * 2) return;
-    createTable({ buyIn, bigBlind: effectiveBB, maxPlayers, gameType });
-  };
-
-  const busy = status === 'pending';
-  const segActive = '#18181c';
-
-  return (
-    <div style={{
-      position:'fixed', inset:0,
-      background:'rgba(0,0,0,.82)', backdropFilter:'blur(6px)',
-      display:'flex', alignItems:'center', justifyContent:'center',
-      zIndex:300, padding:16,
-    }} onClick={onClose}>
-      <div className="glass-strong" style={{
-        padding:'28px 24px',
-        width:'100%', maxWidth:430,
-        boxShadow:'0 28px 70px rgba(0,0,0,.75)',
-        animation:'pop-in .26s ease forwards',
-      }} onClick={e => e.stopPropagation()}>
-
-        <div style={{ fontSize:9, color:'#7d786c', letterSpacing:3, marginBottom:5, fontWeight:800 }}>CREATE TABLE</div>
-        <div className="gold-text serif" style={{ fontSize:24, fontWeight:800, marginBottom:22 }}>
-          New Cash Game
-        </div>
-
-        {/* Game type */}
-        <div style={{ marginBottom:18 }}>
-          <div style={{ fontSize:9, color:'#645f54', letterSpacing:2, marginBottom:9, fontWeight:800 }}>GAME TYPE</div>
-          <div style={{ display:'flex', gap:8 }}>
-            {GAME_OPTIONS.map(o => (
-              <button key={o.v} onClick={() => setGameType(o.v)} style={{
-                flex:1, padding:'11px 0', borderRadius:10, cursor:'pointer',
-                fontFamily:'inherit', fontSize:12, fontWeight:700,
-                background: gameType===o.v ? 'linear-gradient(135deg,#26262c,#242428)' : 'transparent',
-                border:`1px solid ${gameType===o.v ? 'var(--gold)' : 'var(--border)'}`,
-                color: gameType===o.v ? 'var(--gold-pale)' : '#7d786c',
-                transition:'all .15s',
-              }}>{o.label}</button>
-            ))}
-          </div>
-        </div>
-
-        {/* Big Blind */}
-        <div style={{ marginBottom:18 }}>
-          <div style={{ fontSize:9, color:'#645f54', letterSpacing:2, marginBottom:9, fontWeight:800 }}>BIG BLIND</div>
-          <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
-            {BLINDS_PRESETS.map(b => (
-              <button key={b} onClick={() => { setBigBlind(b); setCustomBB(''); }} style={{
-                padding:'8px 15px', borderRadius:8, cursor:'pointer',
-                fontFamily:"'JetBrains Mono',monospace", fontSize:12, fontWeight:700,
-                background: bigBlind===b && !customBB ? segActive : 'transparent',
-                border:`1px solid ${bigBlind===b && !customBB ? 'var(--gold)' : 'var(--border)'}`,
-                color: bigBlind===b && !customBB ? 'var(--gold-pale)' : '#7d786c',
-                transition:'all .15s',
-              }}>{b}</button>
-            ))}
-            <input
-              type="number" placeholder="Custom"
-              value={customBB}
-              onChange={e => setCustomBB(e.target.value)}
-              style={{
-                width:84, padding:'8px 11px', borderRadius:8,
-                background:'transparent', border:`1px solid ${customBB ? 'var(--gold)' : 'var(--border)'}`,
-                color: customBB ? 'var(--gold-pale)' : '#7d786c',
-                fontFamily:"'JetBrains Mono',monospace", fontSize:12,
-                outline:'none',
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Buy-in */}
-        <div style={{ marginBottom:18 }}>
-          <div style={{ fontSize:9, color:'#645f54', letterSpacing:2, marginBottom:9, fontWeight:800 }}>
-            BUY-IN (CHIPS)
-          </div>
-          <input
-            type="number" value={buyIn}
-            onChange={e => setBuyIn(Number(e.target.value))}
-            className="input"
-            style={{ width:'100%', padding:'11px 14px', boxSizing:'border-box', fontFamily:"'JetBrains Mono',monospace", fontSize:14 }}
-          />
-          <div style={{ fontSize:9, color:'#645f54', marginTop:6, fontFamily:"'JetBrains Mono',monospace" }}>
-            = {effectiveBB ? Math.round(buyIn / effectiveBB) : 0}× big blind
-          </div>
-        </div>
-
-        {/* Max players */}
-        <div style={{ marginBottom:22 }}>
-          <div style={{ fontSize:9, color:'#645f54', letterSpacing:2, marginBottom:9, fontWeight:800 }}>MAX SEATS</div>
-          <div style={{ display:'flex', gap:6 }}>
-            {[2,4,6,9].map(n => (
-              <button key={n} onClick={() => setMaxPlayers(n)} style={{
-                flex:1, padding:'9px 0', borderRadius:8, cursor:'pointer',
-                fontFamily:"'JetBrains Mono',monospace", fontSize:13, fontWeight:700,
-                background: maxPlayers===n ? segActive : 'transparent',
-                border:`1px solid ${maxPlayers===n ? 'var(--gold)' : 'var(--border)'}`,
-                color: maxPlayers===n ? 'var(--gold-pale)' : '#7d786c',
-                transition:'all .15s',
-              }}>{n}</button>
-            ))}
-          </div>
-        </div>
-
-        {errorMsg && (
-          <div style={{ fontSize:11, color:'#f0675a', marginBottom:14,
-            background:'rgba(224,71,59,.1)', border:'1px solid rgba(224,71,59,.32)',
-            borderRadius:10, padding:'10px 14px', lineHeight:1.5 }}>
-            {errorMsg}
-          </div>
-        )}
-
-        <div style={{ display:'flex', gap:10 }}>
-          <button onClick={onClose} className="btn btn-ghost" style={{ flex:1, padding:'13px', fontSize:12.5 }}>
-            Cancel
-          </button>
-          <button onClick={handleSubmit} disabled={busy} className="btn btn-gold"
-            style={{ flex:2, padding:'13px', fontSize:13.5, opacity: busy ? .6 : 1,
-              cursor: busy ? 'not-allowed' : 'pointer' }}>
-            {busy ? 'Confirming…' : '＋ Create Table'}
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -422,7 +278,7 @@ export default function LobbyPage() {
               </a>
             )}
             <Link href="/buy" className="btn btn-emerald" style={{ padding:'13px 28px', fontSize:14, textDecoration:'none' }}>
-              Get CHIPS
+              Get SALOON
             </Link>
           </div>
 
@@ -538,7 +394,7 @@ export default function LobbyPage() {
               Host your own poker room
             </div>
             <div style={{ fontSize:11.5, color:'#726d61', maxWidth:380, lineHeight:1.6 }}>
-              33,500 CHIPS/week · 100,000 CHIPS/month · NFT-gate for your community
+              33,500 SALOON/week · 100,000 SALOON/month · NFT-gate for your community
             </div>
           </div>
           <Link href="/rooms" className="btn btn-gold" style={{
