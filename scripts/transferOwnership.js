@@ -7,15 +7,21 @@
 //   npm run transfer:ownership -- 0xSAFE --confirm  # execute
 //   DEPLOY_NETWORK=robinhood npm run transfer:ownership -- 0xSAFE --confirm
 //
+// Testnet deployer-key rotation (target is a plain wallet, not a Safe):
+//   NEW_OWNER_KEY=0x<new key> npm run transfer:ownership -- 0xNEW --allow-eoa
+//   NEW_OWNER_KEY=0x<new key> npm run transfer:ownership -- 0xNEW --allow-eoa --confirm
+// Refused on real-money chains. NEW_OWNER_KEY must derive 0xNEW exactly.
+//
 // OpenZeppelin Ownable v5 transferOwnership is a ONE-STEP, irreversible handover:
 // a wrong address loses every contract permanently, with no way back. So the
-// target is validated hard before anything is sent — it must be a contract, not
-// an EOA, which a mistyped or personal address cannot fake — and nothing is sent
-// at all without --confirm.
+// target is validated hard before anything is sent (scripts/ownershipTarget.js):
+// a contract, or — with --allow-eoa, off mainnet — a wallet whose key you prove
+// you hold. Nothing is sent at all without --confirm.
 
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { ethers } from "ethers";
+import { validateTarget } from "./ownershipTarget.js";
 
 const OWNABLE_ABI = [
   "function owner() view returns (address)",
@@ -38,10 +44,12 @@ const RPC_ENV  = { robinhood: "ROBINHOOD_RPC", robinhoodTestnet: "ROBINHOOD_TEST
 async function main() {
   const args    = process.argv.slice(2);
   const safe    = args.find(a => /^0x[0-9a-fA-F]{40}$/.test(a));
-  const confirm = args.includes("--confirm");
+  const confirm  = args.includes("--confirm");
+  const allowEoa = args.includes("--allow-eoa");
 
   if (!safe) {
-    console.error("Usage: npm run transfer:ownership -- 0xSAFE_ADDRESS [--confirm]");
+    console.error("Usage: npm run transfer:ownership -- 0xSAFE_ADDRESS [--confirm]\n" +
+                  "       NEW_OWNER_KEY=0x… npm run transfer:ownership -- 0xWALLET --allow-eoa [--confirm]   (testnet only)");
     process.exit(1);
   }
   if (!process.env.DEPLOYER_KEY) throw new Error("DEPLOYER_KEY not set");
@@ -61,19 +69,16 @@ async function main() {
   const manifest = JSON.parse(readFileSync(new URL(`../deployments/${NETWORK}.json`, import.meta.url), "utf8"));
 
   // ── Validate the target before anything is irreversible ────────────────────
-  const target = ethers.getAddress(safe); // throws on a bad checksum
-  if (target === ethers.ZeroAddress) throw new Error("Refusing to transfer to the zero address");
-  if (target === signer.address)     throw new Error("Target is the current deployer — nothing to do");
-  const code = await provider.getCode(target);
-  if (code === "0x") {
-    throw new Error(
-      `${target} has no contract code on ${NETWORK}. A Gnosis Safe is a contract; ` +
-      `an EOA here means a typo, and Ownable's handover cannot be undone.`
-    );
-  }
+  const code = await provider.getCode(safe);
+  const { address: target, kind } = validateTarget({
+    target: safe, signerAddress: signer.address, code,
+    chainId: manifest.chainId, allowEoa, newOwnerKey: process.env.NEW_OWNER_KEY,
+  });
   console.log(`Network:  ${NETWORK} (chainId ${manifest.chainId})`);
   console.log(`From:     ${signer.address}`);
-  console.log(`To:       ${target}  (${(code.length - 2) / 2} bytes of code ✓)\n`);
+  console.log(kind === "contract"
+    ? `To:       ${target}  (${(code.length - 2) / 2} bytes of code ✓)\n`
+    : `To:       ${target}  (plain wallet — NEW_OWNER_KEY matches ✓)\n`);
 
   // ── Plan ───────────────────────────────────────────────────────────────────
   const plan = [];
@@ -83,7 +88,7 @@ async function main() {
     try { currentOwner = await c.owner(); }
     catch { plan.push({ name, address, skip: "not Ownable" }); continue; }
 
-    if (currentOwner === target)         plan.push({ name, address, skip: "already owned by the safe" });
+    if (currentOwner === target)         plan.push({ name, address, skip: "already owned by the target" });
     else if (currentOwner !== signer.address)
       plan.push({ name, address, skip: `owned by ${currentOwner}, not this signer` });
     else plan.push({ name, address, currentOwner });
