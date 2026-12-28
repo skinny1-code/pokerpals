@@ -87,7 +87,7 @@ export function dumpTable(t) {
     streetActed: [...(t.streetActed || [])],
     wentToShowdown: !!t.wentToShowdown,
     showdownSeats: [...(t.showdownSeats || [])],
-    // Set once the settlement for this hand has gone out; see handleHandOver.
+    // Set once this hand's result has gone out; see handleHandOver.
     settledNonce: t.settledNonce ?? null,
     handResult: t.phase === 'showdown' ? dumpResult(t.handResult) : null,
     busted: [...t.bustedSeats].map(([addr, b]) => ({ addr, seatIndex: b.seatIndex ?? null })),
@@ -200,8 +200,8 @@ export function handProblem(t) {
 }
 
 /**
- * Call off the hand in progress and give every bet back. No settlement was ever
- * signed for it, so the hand number stays and the next deal reuses it.
+ * Call off the hand in progress and give every bet back. No result was ever
+ * announced for it, so the hand number stays and the next deal reuses it.
  *
  * Someone who left mid-hand has already been cashed out for the rest of their
  * stack, so what they had bet cannot be returned to them. It stays on the table,
@@ -239,7 +239,7 @@ function readLine(raw) {
 }
 
 /**
- * @returns { ok:false, reason } or { ok:true, header, tables, cashouts, damaged }
+ * @returns { ok:false, reason } or { ok:true, header, tables, cashouts, spent, damaged }
  * `damaged` counts the records the header promised that could not be read.
  */
 export function parseSnapshot(text) {
@@ -247,13 +247,15 @@ export function parseSnapshot(text) {
   const header = lines.length ? readLine(lines[0]) : null;
   if (!header || header.k !== 'header') return { ok: false, reason: 'header is damaged' };
   if (header.v !== FORMAT_VERSION)      return { ok: false, reason: `format ${header.v}, this server reads ${FORMAT_VERSION}` };
-  const tables = [], cashouts = [];
+  const tables = [], cashouts = [], spent = [];
   for (const raw of lines.slice(1)) {
     const rec = readLine(raw);
     if (rec?.k === 'table')   tables.push(rec.t);
     if (rec?.k === 'cashout') cashouts.push(rec.c);
+    if (rec?.k === 'spent')   spent.push(rec.s);
   }
-  return { ok: true, header, tables, cashouts, damaged: Math.max(0, header.records - tables.length - cashouts.length) };
+  const read = tables.length + cashouts.length + spent.length;
+  return { ok: true, header, tables, cashouts, spent, damaged: Math.max(0, header.records - read) };
 }
 
 export function createTableStore({ dir, key, meta = {}, now = () => Date.now(), log = console }) {
@@ -283,9 +285,10 @@ export function createTableStore({ dir, key, meta = {}, now = () => Date.now(), 
    *        operator signs or sends money, so the record can never lag behind it.
    * @param force   rewrite even if nothing changed, to refresh `savedAt`
    */
-  function save({ tables, cashouts = [], durable = false, force = false }) {
+  function save({ tables, cashouts = [], spent = [], durable = false, force = false }) {
     try {
       const rows = [...cashouts].map(c => line({ k: 'cashout', c }));
+      for (const s of spent) rows.push(line({ k: 'spent', s }));
       for (const t of tables) if (worthSaving(t)) rows.push(tableLine(t));
       const body = rows.join('');
       if (body === lastBody && !force) return true;
@@ -317,7 +320,7 @@ export function createTableStore({ dir, key, meta = {}, now = () => Date.now(), 
     let text;
     try { text = readFileSync(file, 'utf8'); }
     catch (e) {
-      if (e.code === 'ENOENT') return { ok: true, empty: true, tables: [], cashouts: [], damaged: 0 };
+      if (e.code === 'ENOENT') return { ok: true, empty: true, tables: [], cashouts: [], spent: [], damaged: 0 };
       return { ok: false, reason: e.message };
     }
     const snap = parseSnapshot(text);

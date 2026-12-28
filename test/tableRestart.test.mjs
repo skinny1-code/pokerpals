@@ -87,6 +87,25 @@ class Chain {
     t.cashNonce.set(who, have + 1); t.deposits.set(who, 0); t.pot -= Number(amount);
     this.paid.push([who, Number(amount)]);
   }
+  /** PokerEscrow.settle, with its requires. Anyone holding a signature can send it. The rake is left out. */
+  settle([id, nonce, pot, winners, shares, sig]) {
+    const t = this.tables.get(String(id));
+    if (Number(nonce) !== t.nonce)      throw new Error('Bad nonce');
+    if (!(pot > 0 && pot <= t.pot))     throw new Error('Bad pot');
+    const digest = ethers.solidityPackedKeccak256(
+      ['uint256', 'address', 'uint256', 'uint256', 'uint256', 'address[]', 'uint256[]'],
+      [BigInt(CHAIN_ID), ESCROW, BigInt(id), BigInt(nonce), BigInt(pot), winners, shares.map(BigInt)]);
+    if (ethers.verifyMessage(ethers.getBytes(digest), sig).toLowerCase() !== OPERATOR.address.toLowerCase()) throw new Error('InvalidSig');
+    t.nonce++; t.pot -= pot;
+    winners.forEach((w, i) => this.paid.push([w.toLowerCase(), Math.floor(pot * shares[i] / 1000)]));
+  }
+  /** PokerEscrow.rebuy */
+  rebuy(id, { addr }, amount) {
+    const t = this.tables.get(String(id));
+    if (!(t.deposits.get(addr) > 0))    throw new Error('Not seated');
+    t.deposits.set(addr, t.deposits.get(addr) + amount); t.pot += amount;
+  }
+  paidTo({ addr }) { return this.paid.filter(([a]) => a === addr).reduce((n, [, x]) => n + x, 0); }
   call(data) {
     const { name, args } = ABI.parseTransaction({ data });
     const t = this.tables.get(String(args[0]));
@@ -316,7 +335,7 @@ test('a hand that was already decided is not dealt or paid again', async () => {
   const { server, ps } = await setUp({ env: { HAND_RESTART_DELAY_MS: 3000 } });
   await playTo('showdown', ps);
   const over = await ps[0].got('HAND_OVER'), stacks = ps[0].state.players.map(p => [p.addr, p.chips]);
-  await until('the settlement to be noted', () => server.saved(9001).settledNonce === over.handNonce);
+  await until('the result to be noted', () => server.saved(9001).settledNonce === over.handNonce);
   await server.stop('SIGKILL'); await server.start();
   await Promise.all(ps.map(p => p.comeBack(server)));
   assert.deepEqual(ps[0].state.players.map(p => [p.addr, p.chips]), stacks);
@@ -324,8 +343,8 @@ test('a hand that was already decided is not dealt or paid again', async () => {
   assert.equal(ps[0].state.handNonce, over.handNonce + 1);
   assert.ok(!ps[0].msgs.some(m => m.type === 'HAND_OVER'));
 
-  // Same moment, but the stop came before the settlement went out: the very same
-  // signature is issued, so the escrow can still only pay it once.
+  // Same moment, but the stop came before the result went out: the very same
+  // result is sent, and the stacks do not change.
   await playTo('showdown', ps);
   const second = await until('the second result', () => ps[0].msgs.find(m => m.type === 'HAND_OVER'));
   await until('it to be noted', () => server.saved(9001).settledNonce === second.handNonce);
@@ -334,7 +353,7 @@ test('a hand that was already decided is not dealt or paid again', async () => {
   await server.start();
   await Promise.all(ps.map(p => p.comeBack(server)));
   const again = await ps[0].got('HAND_OVER');
-  for (const k of ['winners', 'shares', 'pot', 'sig', 'handNonce', 'payouts', 'results']) assert.deepEqual(again[k], second[k], k);
+  for (const k of ['winners', 'shares', 'pot', 'handNonce', 'payouts', 'results']) assert.deepEqual(again[k], second[k], k);
 });
 
 // A save that cannot be trusted
@@ -483,6 +502,92 @@ test('chips from a server that did not check deposits never become real ones', a
   await server.start({ TESTNET_SKIP_CHAIN_VERIFY: 'false' });
   assert.match(server.log, /deposit checks were switched/);
   assert.equal(chain.paid.length, 0);
+});
+
+// What a deposit is worth: it becomes chips once, and those chips are paid out once
+
+/** Send something and wait for the server's verdict on it. */
+async function ask(p, type, payload) {
+  const n = p.msgs.length;
+  p.send(type, { tableId: '1', ...payload });
+  const m = await until(`an answer to ${type}`, () => p.msgs.slice(n).find(x => ['ERROR', 'REBUY_OK', 'NEEDS_REBUY', 'GAME_STATE'].includes(x.type)));
+  return m.type === 'ERROR' ? m.error : m.type;
+}
+/** All in every hand until somebody has nothing left. */
+async function bustOne(ps) {
+  await until('a bust', async () => {
+    if (ps.some(p => p.msgs.some(m => m.type === 'NEEDS_REBUY'))) return true;
+    const p = turnOf(ps);
+    if (p?.me) { const s = p.state; p.act('allin'); await until('the action to land', () => p.state !== s); await sleep(110); }
+    return false;
+  }, 30_000);
+  const loser = ps.find(p => p.msgs.some(m => m.type === 'NEEDS_REBUY'));
+  return { loser, winner: ps.find(p => p !== loser) };
+}
+
+test('a busted player gets back in with what they paid for the rebuy, and only that', async () => {
+  const { chain, server, ps } = await setUp({ chainTable: true, table: 1 });
+  const { loser, winner } = await bustOne(ps);
+  await until('the seat to be cleared', () => winner.state.players.length === 1);
+
+  assert.match(await ask(loser, 'REBUY_CONFIRMED'), /not detected/);
+  assert.equal(onTable(winner.state), 2000, 'no chips without a payment');
+
+  // Nor after a restart, which reads the busted seat back from disk.
+  await server.stop('SIGKILL'); await server.start();
+  for (const p of ps) await p.comeBack(server);
+  assert.match(await ask(loser, 'REBUY_CONFIRMED'), /not detected/);
+
+  chain.rebuy(1, loser, 500);
+  loser.send('REBUY_CONFIRMED', { tableId: '1' });
+  loser.send('REBUY_CONFIRMED', { tableId: '1' });
+  const ok = await loser.got('REBUY_OK');
+  assert.deepEqual([ok.amount, ok.newStack], [500, 500]);
+  await sleep(200);
+  assert.equal(loser.msgs.filter(m => m.type === 'REBUY_OK').length, 1, 'one payment, one credit');
+  assert.equal(onTable(winner.state), 2500);
+});
+test('a busted player whose table is no longer in memory is not dealt back in on the old deposit', async () => {
+  const { server, ps } = await setUp({ chainTable: true, table: 1 });
+  const { loser } = await bustOne(ps);
+  await until('the seat to be saved as empty', () => server.saved(1)?.players.length === 1);
+  await server.stop('SIGKILL');
+  server.edit(r => { if (r.k === 'table') r.t.handNonce = -1; }); // refused at boot, so read from the escrow again
+  await server.start();
+  await loser.connect(server);
+  assert.equal(await ask(loser, 'JOIN_TABLE', { seatIndex: 0 }), 'NEEDS_REBUY');
+  assert.ok(!loser.me, 'not seated');
+});
+test('after cashing out, the same deposit cannot buy a second stack', async () => {
+  const { chain, server, ps } = await setUp({ chainTable: true, table: 1, players: 3, env: { SPONSOR_CASHOUT: 'false' } });
+  const [quitter, stays, other] = ps;
+  quitter.send('LEAVE_TABLE', { tableId: '1' });
+  const owed = await quitter.got('CASHOUT_SIG'); // signed, but nobody has sent it to the escrow yet
+  await until('the next turn', () => turnOf([stays, other])); turnOf([stays, other]).act('fold');
+  await until('the seat to be freed', () => stays.state.players.length === 2);
+  for (const restart of [false, true]) {
+    if (restart) { await server.stop('SIGKILL'); await server.start(); await quitter.connect(server); }
+    assert.match(await ask(quitter, 'JOIN_TABLE', { seatIndex: 0 }), /cashed out/);
+  }
+  chain.cashOut([1, quitter.addr, owed.amount, owed.nonce, owed.sig]);
+  assert.equal(chain.paidTo(quitter), owed.amount);
+});
+test('a pot is paid out once: what a player collects is the stack they left with', async () => {
+  const { chain, ps } = await setUp({ chainTable: true, table: 1 });
+  const loser = turnOf(ps), winner = ps.find(p => p !== loser);
+  loser.act('fold');
+  const over = await winner.got('HAND_OVER');
+  assert.ok(over.payouts[winner.addr] > 0);
+  // Collect on the hand itself if the server handed out the means to.
+  if (over.sig) chain.settle([1, over.handNonce, over.pot, over.winners, over.shares, over.sig]);
+  const stack = { [winner.addr]: winner.me.chips, [loser.addr]: loser.me.chips };
+  assert.equal(stack[winner.addr] + stack[loser.addr], 2000);
+  for (const p of [winner, loser]) {
+    p.send('LEAVE_TABLE', { tableId: '1' });
+    await until('the cashout', () => p.msgs.find(m => /^CASHOUT_(CONFIRMED|SIG)$/.test(m.type)));
+  }
+  assert.deepEqual(ps.map(p => chain.paidTo(p)), ps.map(p => stack[p.addr]), 'paid what they left with');
+  assert.equal(chain.tables.get('1').pot, 0, 'everyone paid, nothing left over');
 });
 
 await runAll();

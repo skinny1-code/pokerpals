@@ -25,6 +25,7 @@ import {
   createTableStore, isInHand, recordProblem, loadTable, handProblem, voidHand,
 } from "./tableStore.js";
 import { checkAgainstChain, createCashoutLedger } from "./tableRecovery.js";
+import { createSpentDeposits } from "./spentDeposits.js";
 import { SUITS, RANKS, RV, makeDeck, shuffle, evalFive, compareHands, best7, bestOmaha } from "./handEval.js";
 
 // Prevent unhandled rejections from crashing the server
@@ -95,7 +96,7 @@ const SCORER_ID    = process.env.GITCOIN_SCORER_ID;
 const provider   = new ethers.JsonRpcProvider(RPC_URL);
 const operator   = new ethers.Wallet(OPERATOR_KEY, provider);
 
-// Chain id bound into settle/cashout signatures — must match the escrow's
+// Chain id bound into cashout signatures — must match the escrow's
 // block.chainid or the contract's ecrecover check fails. Seeded from env for
 // immediate correctness, then reconciled against the live RPC at boot.
 let CHAIN_ID = BigInt(process.env.CHAIN_ID || process.env.NEXT_PUBLIC_CHAIN_ID || 0);
@@ -113,9 +114,9 @@ provider.getNetwork()
 
 // Never sign with an unknown chain id. If the env var is unset AND the boot
 // getNetwork() call failed, CHAIN_ID would stay 0 for the life of the process:
-// every settle/cashout signature would be bound to chain 0, the contract (which
-// hashes the real block.chainid) would reject all of them, and no hand could
-// ever settle. Fail loudly at signing time instead of emitting dead signatures.
+// every cashout signature would be bound to chain 0, the contract (which hashes
+// the real block.chainid) would reject all of them, and nobody could ever be
+// paid. Fail loudly at signing time instead of emitting dead signatures.
 function assertChainIdReady() {
   if (!chainIdResolved || CHAIN_ID === 0n) {
     throw new Error('CHAIN_ID unresolved — refusing to sign. Set CHAIN_ID/NEXT_PUBLIC_CHAIN_ID or fix the RPC.');
@@ -174,7 +175,6 @@ const BOT_KEY  = process.env.OPS_WALLET_KEY;
 const BOT_ADDR = BOT_KEY ? new ethers.Wallet(BOT_KEY).address.toLowerCase() : null;
 
 const ESCROW_ABI = [
-  "function settle(uint256,uint256,address[],uint256[],bytes) external",
   "function getTableInfo(uint256 id) external view returns (uint256 tableId, uint256 buyInAmount, uint256 bigBlind, uint8 maxPlayers, uint8 gameType, uint8 status, uint256 potTotal, uint256 handNonce, uint8 playerCount)",
   "function getPlayerDeposit(uint256 tableId, address player) external view returns (uint256)",
   "function tableRoom(uint256 tableId) external view returns (uint256)",
@@ -400,7 +400,7 @@ class PokerTable {
     // After a restart: nobody can act until the players are back (see RESTART).
     this.paused       = false;
     this.resumeBy     = null;   // when play goes on without whoever is missing
-    this.settledNonce = null;   // last hand whose settlement has gone out
+    this.settledNonce = null;   // last hand whose result has gone out
     this.handResult   = null;   // how the hand on show ended
   }
 
@@ -410,7 +410,9 @@ class PokerTable {
     // so one wallet can never occupy two seats via address casing.
     if (this.players.find(p => String(p.addr).toLowerCase() === String(player.addr).toLowerCase())) return false;
     if (this.players.length === 0) this.creator = player.addr;
-    const chips = player.onChainDeposit ?? this.config.buyIn;
+    // Usually the same. After a rebuy only the new part of the deposit is chips.
+    const onChainDeposit = player.onChainDeposit ?? this.config.buyIn;
+    const chips = player.chips ?? onChainDeposit;
     // Seat position. A player who asked for a specific seat gets that seat or
     // nothing: quietly dropping them somewhere else is worse than telling them
     // it was taken, because they chose it for a reason (position relative to
@@ -425,7 +427,7 @@ class PokerTable {
     this.players.push({
       ...player,
       chips,
-      onChainDeposit: chips,
+      onChainDeposit,
       hand: [], bet: 0, committed: 0, folded: false, allIn: false, actionLabel: '',
       cashoutLockedUntil: 0,
       seatIndex,
@@ -706,23 +708,6 @@ class PokerTable {
     if (!allowed.ok) return { error: allowed.error };
     p.revealed = true;   // idempotent
     return { ok: true };
-  }
-
-  async signAndSettle(winners, shares, potAmount) {
-    // Digest must match PokerEscrow.settle: chainId + escrow address bind the sig
-    // to this chain/contract (blocks cross-chain / cross-deployment replay), and
-    // potAmount binds it to THIS hand's pot so the signature can't be used to
-    // sweep the table's entire escrow.
-    assertChainIdReady();
-    const digest = ethers.solidityPackedKeccak256(
-      ['uint256','address','uint256','uint256','uint256','address[]','uint256[]'],
-      // Floor the pot: chain-loaded tables carry wei-scale amounts as JS Numbers,
-      // so pot arithmetic is floating point. BigInt() THROWS on a fractional
-      // value, and rounding up could push potAmount past the contract's
-      // `potAmount <= potTotal` check and revert the settlement.
-      [CHAIN_ID, ESCROW_ADDR, BigInt(this.id), BigInt(this.handNonce), BigInt(Math.floor(potAmount)), winners, shares.map(BigInt)]
-    );
-    return operator.signMessage(ethers.getBytes(digest));
   }
 
   async signCashOut(player, amount, nonce) {
@@ -1025,7 +1010,7 @@ const { relayOrSignCashOut } = createCashoutRelay({
     cashoutLedger.signed(t.id, addr, amount, nonce);
     saveTables({ durable: true });
   },
-  onPaid: (t, addr) => { cashoutLedger.paid(t.id, addr); saveTables(); },
+  onPaid: (t, addr) => { cashoutLedger.paid(t.id, addr); spentDeposits.paid(t.id, addr); saveTables(); },
   stashCashout: (t, addr, msg) => stashCashout(t.id, addr, msg),
   isSocketOpen: ws => ws?.readyState === WebSocket.OPEN,
   shortAddr,
@@ -1206,6 +1191,12 @@ async function signAndRemovePlayer(t, addr, ws) {
   // Noted in the same step that empties the seat, so every save from here on has
   // either the seat or the debt, never neither and never both.
   if (amount > 0 && !t.playMoney) cashoutLedger.owe(t.id, addr, amount);
+  // The escrow still shows their deposit until that cashout lands, or for good if
+  // they leave with nothing. Either way it has had its chips.
+  if (!t.playMoney && !p.isBot) {
+    if (amount > 0) spentDeposits.cashedOut(t.id, addr, p.onChainDeposit);
+    else spentDeposits.busted(t.id, addr, p.onChainDeposit);
+  }
 
   if (midHand) {
     // Leaving mid-hand does NOT take the player out of t.players. Whatever they
@@ -1289,22 +1280,26 @@ async function signAndRemovePlayer(t, addr, ws) {
   }
 }
 
-// Handle a hand-over result: sign settlement, broadcast, schedule next hand.
+// Handle a hand-over result: broadcast, schedule next hand.
+//
+// The pot is already in the winners' stacks here (doShowdown), and a stack is
+// paid out by cashOut. So nothing is signed for PokerEscrow.settle(): it sends the
+// same pot to the winners' wallets, and with both the pot was paid twice, out of
+// what the escrow holds for everybody else at the table.
 async function handleHandOver(t, result) {
-  // The settlement pair comes from the side-pot payouts, not from splitting the
-  // pot evenly across showdown winners: with side pots two players can both be
-  // owed money in different proportions, and one of them may be collecting an
-  // uncalled bet rather than winning anything.
+  // Who collected comes from the side-pot payouts, not from splitting the pot
+  // evenly across showdown winners: with side pots two players can both be owed
+  // money in different proportions, and one of them may be collecting an uncalled
+  // bet rather than winning anything.
   const payouts = result.payouts
     || new Map(result.winners.map(a => [a, Math.floor(result.pot / result.winners.length)]));
   const { winners: paidTo, shares } = payoutsToShares(payouts, result.pot);
 
-  // A hand can end with nothing to settle — every chip was an uncalled bet
-  // returned to its owner, so no money changed hands and the contract (which
-  // requires winners.length > 0) has nothing to do. Still tell the table the
-  // hand is over, or it sits in showdown forever.
+  // A hand can end with nothing won — every chip was an uncalled bet returned to
+  // its owner, so no money changed hands. Still tell the table the hand is over,
+  // or it sits in showdown forever.
   if (!paidTo.length || result.pot <= 0) {
-    console.log(`[Server] table ${t.id} hand ${t.handNonce}: nothing contested — no settlement needed`);
+    console.log(`[Server] table ${t.id} hand ${t.handNonce}: nothing contested`);
     t.settledNonce = t.handNonce;
     broadcastToTable(t, {
       type: 'HAND_OVER', winners: [], shares: [],
@@ -1316,13 +1311,11 @@ async function handleHandOver(t, result) {
         cards: t.canReveal(r.p, null) ? (r.p.hand || []) : [],
       })),
       wentToShowdown: t.wentToShowdown,
-      pot: result.pot, sig: null, tableId: String(t.id), handNonce: t.handNonce,
+      pot: result.pot, tableId: String(t.id), handNonce: t.handNonce,
     });
     scheduleNextHand(t);
     return;
   }
-
-  const sig = await t.signAndSettle(paidTo, shares, result.pot);
 
   // Accumulate gameplay stats in memory; flushed to HandHistory on-chain periodically.
   const participantAddrs = result.results.map(r => r.p.addr);
@@ -1334,7 +1327,7 @@ async function handleHandOver(t, result) {
 
   broadcastToTable(t, {
     type:      'HAND_OVER',
-    // winners/shares are the settlement pair and must stay paired with `sig`.
+    // Everyone who collected, and their parts of the pot out of 1000.
     winners:   paidTo,
     shares,
     // Who actually won the showdown, and what each player collected — the pot
@@ -1351,7 +1344,6 @@ async function handleHandOver(t, result) {
     })),
     wentToShowdown: t.wentToShowdown,
     pot:       result.pot,
-    sig,
     tableId:   String(t.id),
     handNonce: t.handNonce,
   });
@@ -1367,8 +1359,8 @@ async function handleHandOver(t, result) {
     }
   }
 
-  // Marked after the signature went out, not before. A stop in between issues the
-  // identical signature again at the next boot, and the escrow takes it once.
+  // Marked after the result went out, not before. A stop in between sends the
+  // identical result again at the next boot, and the stacks do not change.
   t.settledNonce = t.handNonce;
   saveTables();
 
@@ -1391,6 +1383,7 @@ function scheduleNextHand(t) {
     for (const p of busted) {
       console.log(`[Server] Player ${p.addr?.slice(0,10)} busted — removed from table ${t.id}`);
       t.bustedSeats.set(p.addr, { seatIndex: p.seatIndex, ws: p.ws });
+      if (!t.playMoney && !p.isBot) spentDeposits.busted(t.id, p.addr, p.onChainDeposit);
       send(p.ws, { type: 'NEEDS_REBUY', tableId: String(t.id), busted: busted.map(b => b.addr) });
     }
     if (t.players.length < 2) { t.phase = 'waiting'; broadcastTable(t); maybeAutoStart(t); return; }
@@ -1627,6 +1620,23 @@ wss.on('connection', (ws, req) => {
           // and never got to choose. Already-seated players skip this (handled
           // below as a reconnect), as do busted players waiting on a rebuy.
           const alreadySeated = t.players.some(p => p.addr === addr) || t.bustedSeats.has(addr);
+          // The escrow shows a deposit for longer than it is good for chips.
+          let chips = onChainDeposit;
+          if (!skipChainVerify && !alreadySeated && onChainDeposit > 0) {
+            if (spentDeposits.get(t.id, addr)?.cashedOut) {
+              flushPendingCashouts(addr, ws);
+              return send(ws, { type: 'ERROR', error: 'You already cashed out of this table. Join another one to keep playing.' });
+            }
+            chips = spentDeposits.unspent(t.id, addr, onChainDeposit);
+            if (chips === 0) {
+              // Busted here before, on a table that has since left memory.
+              t.bustedSeats.set(addr, { seatIndex: seatIndex ?? null, ws });
+              clients.set(ws, { ...client, tableId: tidKey });
+              saveTables();
+              send(ws, { type: 'NEEDS_REBUY', tableId: tidKey, busted: [addr] });
+              return send(ws, { type: 'GAME_STATE', state: t.pubState(addr) });
+            }
+          }
           // Private room: a wallet the registry would refuse at buy-in is told so
           // now, instead of being handed a seat picker whose buy-in tx reverts.
           // Only decided for a wallet with no deposit — a seated player who later
@@ -1676,7 +1686,7 @@ wss.on('connection', (ws, req) => {
             return;
           }
 
-          const seated = t.seat({ addr, ws, onChainDeposit }, seatIndex ?? null);
+          const seated = t.seat({ addr, ws, chips, onChainDeposit }, seatIndex ?? null);
           if (!seated) {
             // Almost always the requested seat was taken while the picker was
             // open. Re-send it with current occupancy rather than a dead end.
@@ -1786,52 +1796,46 @@ wss.on('connection', (ws, req) => {
           if (!t) return send(ws, { type: 'ERROR', error: 'Table not found' });
           const addr = client.addr;
           if (!addr) return;
-          const p = t.players.find(x => x.addr === addr);
-
-          if (!p) {
-            // Player busted out of a previous hand — re-seat them in their old spot
-            // instead of rejecting, so a rebuy actually gets them back into play.
-            const bustedInfo = t.bustedSeats.get(addr);
-            if (!bustedInfo) return send(ws, { type: 'ERROR', error: 'Not seated at table' });
-            try {
-              const onChainDeposit = Number(await escrow.getPlayerDeposit(BigInt(tableId), addr));
-              if (onChainDeposit <= 0) {
-                return send(ws, { type: 'ERROR', error: 'Rebuy not detected on-chain yet' });
-              }
-              t.bustedSeats.delete(addr);
-              // Prefer their old seat, but a rebuy must never be refused because
-              // someone sat down there while they were busted — seat() is strict
-              // about a requested seat now, so fall back to any free one.
-              if (!t.seat({ addr, ws, onChainDeposit }, bustedInfo.seatIndex)) {
-                if (!t.seat({ addr, ws, onChainDeposit }, null)) {
-                  t.bustedSeats.set(addr, bustedInfo);
-                  return send(ws, { type: 'ERROR', error: 'Table is full — no seat to rebuy into' });
-                }
-              }
-              broadcastTable(t);
-              maybeAutoStart(t);
-              send(ws, { type: 'REBUY_OK', amount: onChainDeposit, newStack: onChainDeposit });
-            } catch (e) {
-              console.error(`[Server] REBUY_CONFIRMED (busted) error:`, e.message);
-              send(ws, { type: 'ERROR', error: 'Could not verify rebuy on-chain' });
-            }
-            return;
-          }
-
+          let onChainDeposit;
           try {
-            const newDeposit = Number(await escrow.getPlayerDeposit(BigInt(tableId), addr));
-            const rebuyAmount = newDeposit - p.onChainDeposit;
-            if (rebuyAmount <= 0) {
-              return send(ws, { type: 'ERROR', error: 'Rebuy not detected on-chain yet' });
-            }
-            p.chips          += rebuyAmount;
-            p.onChainDeposit  = newDeposit;
-            broadcastTable(t);
-            send(ws, { type: 'REBUY_OK', amount: rebuyAmount, newStack: p.chips });
+            onChainDeposit = Number(await escrow.getPlayerDeposit(BigInt(tableId), addr));
           } catch (e) {
             console.error(`[Server] REBUY_CONFIRMED error:`, e.message);
-            send(ws, { type: 'ERROR', error: 'Could not verify rebuy on-chain' });
+            return send(ws, { type: 'ERROR', error: 'Could not verify rebuy on-chain' });
           }
+          // From here on nothing waits. The seat is looked up only now, because it
+          // can bust, leave or be credited while the chain is being asked.
+          const p = t.players.find(x => x.addr === addr && !x.leaving);
+          const bustedInfo = p ? null : t.bustedSeats.get(addr);
+          if (!p && !bustedInfo) return send(ws, { type: 'ERROR', error: 'Not seated at table' });
+
+          // Only what was paid in since their last chips. The escrow does not take
+          // a lost stack off the deposit, so the total still counts chips long gone.
+          const rebuyAmount = p
+            ? onChainDeposit - p.onChainDeposit
+            : spentDeposits.unspent(t.id, addr, onChainDeposit);
+          if (rebuyAmount <= 0) {
+            return send(ws, { type: 'ERROR', error: 'Rebuy not detected on-chain yet' });
+          }
+
+          if (p) {
+            p.chips          += rebuyAmount;
+            p.onChainDeposit  = onChainDeposit;
+            broadcastTable(t);
+            send(ws, { type: 'REBUY_OK', amount: rebuyAmount, newStack: p.chips });
+            break;
+          }
+          // Busted out of a previous hand: back into their old spot. A rebuy must
+          // never be refused because someone sat down there in the meantime, and
+          // seat() is strict about a requested seat, so fall back to any free one.
+          const back = { addr, ws, chips: rebuyAmount, onChainDeposit };
+          if (!t.seat(back, bustedInfo.seatIndex) && !t.seat(back, null)) {
+            return send(ws, { type: 'ERROR', error: 'Table is full — no seat to rebuy into' });
+          }
+          t.bustedSeats.delete(addr);
+          broadcastTable(t);
+          maybeAutoStart(t);
+          send(ws, { type: 'REBUY_OK', amount: rebuyAmount, newStack: rebuyAmount });
           break;
         }
 
@@ -1946,13 +1950,14 @@ const tableStore  = createTableStore({
   meta: storeMeta,
 });
 const cashoutLedger = createCashoutLedger();
+const spentDeposits = createSpentDeposits();
 const restoreInfo   = { tables: 0, handsResumed: 0, handsVoided: 0, setAside: 0, cashoutsOwed: 0 };
 let shuttingDown = false;
 let restored     = false; // no save may replace the file before it has been read
 
 function saveTables(opts = {}) {
   if (!PERSIST_TABLES || !restored) return;
-  tableStore.save({ tables: tables.values(), cashouts: cashoutLedger.entries(), ...opts });
+  tableStore.save({ tables: tables.values(), cashouts: cashoutLedger.entries(), spent: spentDeposits.entries(), ...opts });
 }
 
 const missingPlayers = t =>
@@ -1976,6 +1981,7 @@ function restoreTables() {
   const sameEscrow = snap.header.escrow === storeMeta.escrow && snap.header.chainId === storeMeta.chainId;
   if (sameEscrow) {
     cashoutLedger.load(snap.cashouts);
+    spentDeposits.load(snap.spent);
     for (const c of cashoutLedger.entries()) cutOffCashouts.add(c);
   }
   else if (snap.cashouts.length) refuse(snap.cashouts.map(c => ({ k: 'cashout', c })), 'cashouts belong to another escrow');
@@ -1994,6 +2000,11 @@ function restoreTables() {
     const cards  = tableStore.cardsOf(rec);
     const t = loadTable(new PokerTable(BigInt(rec.id), seeded ? seeded.config : rec.config), rec, cards);
     if (seeded) for (const k of ['name', 'isPermanent', 'isFreeroll', 'playMoney']) t[k] = seeded[k];
+
+    // Saved before spent deposits were, or that line was damaged. They have at
+    // least lost what it costs to sit down here.
+    if (!t.playMoney) for (const addr of t.bustedSeats.keys())
+      if (!spentDeposits.get(t.id, addr)) spentDeposits.busted(t.id, addr, t.config.buyIn);
 
     if (isInHand(t)) {
       const problem = snap.ageMs > HAND_MAX_AGE_MS ? 'it stopped too long ago'
@@ -2074,8 +2085,7 @@ function tryResume(t) {
   if (!t.paused || t.onHold || shuttingDown) return;
   const missing = missingPlayers(t);
   if (missing.length && Date.now() < t.resumeBy) return;
-  const unsettled = t.phase === 'showdown' && t.handResult && t.settledNonce !== t.handNonce;
-  if (unsettled && !chainIdResolved) return waitForPlayers(t, 2000); // could not sign yet
+  const unannounced = t.phase === 'showdown' && t.handResult && t.settledNonce !== t.handNonce;
 
   const humans = t.players.filter(p => !p.isBot && !p.leaving);
   t.paused = false;
@@ -2094,9 +2104,8 @@ function tryResume(t) {
     broadcastTable(t);
   } else if (t.phase === 'showdown') {
     broadcastTable(t);
-    // The hand was decided. If its settlement had not gone out yet, send it now;
-    // the winners and the amounts are the saved ones, so the signature is too.
-    if (unsettled) {
+    // The hand was decided. If its result had not gone out yet, send it now.
+    if (unannounced) {
       handleHandOver(t, t.handResult).catch(e => console.error('[Restore] handleHandOver:', e.message));
     } else scheduleNextHand(t);
   } else {
@@ -2128,6 +2137,7 @@ async function deliverOwedCashouts() {
       const onChain = Number(await escrow.cashOutNonce(BigInt(c.tableId), c.addr));
       if (c.nonce != null && onChain > c.nonce) {
         cashoutLedger.paid(c.tableId, c.addr);
+        spentDeposits.paid(c.tableId, c.addr);
         cutOffCashouts.delete(c);
         continue;
       }

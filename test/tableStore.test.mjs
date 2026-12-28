@@ -12,6 +12,7 @@ import {
   createTableStore, parseSnapshot, recordProblem, loadTable, handProblem, voidHand, sealCards, openCards,
 } from '../server/tableStore.js';
 import { checkAgainstChain, createCashoutLedger } from '../server/tableRecovery.js';
+import { createSpentDeposits } from '../server/spentDeposits.js';
 import { makeDeck, shuffle } from '../server/handEval.js';
 
 let passed = 0, failed = 0;
@@ -224,6 +225,36 @@ await test('owed cashouts survive a save and drop bad entries', () => {
   assert.deepEqual(b.entries().map(e => [e.tableId, e.addr, e.amount, e.nonce]), [['1', '0xA', 500, null], ['2', '0xB', 70, 3]]);
   b.paid(1n, '0xa');
   assert.equal(b.entries().length, 1);
+});
+
+console.log('deposits that were already played');
+await test('a deposit is good for chips once, and a rebuy for what it added', () => {
+  const s = createSpentDeposits();
+  assert.equal(s.unspent(1n, '0xA', 1000), 1000, 'a first buy-in');
+  s.busted(1n, '0xA', 1000);
+  assert.equal(s.unspent('1', '0xa', 1000), 0);
+  assert.equal(s.unspent(1n, '0xa', 1500), 500);
+  assert.equal(s.unspent(2n, '0xa', 1000), 1000, 'another table');
+  s.busted(1n, '0xa', 1500);
+  assert.equal(s.unspent(1n, '0xa', 1500), 0);
+});
+await test('a cashout ends it for good, even if the seat is reported empty afterwards', () => {
+  const s = createSpentDeposits();
+  s.cashedOut(1n, '0xa', 1000); s.busted(1n, '0xa', 1000);
+  assert.equal(s.unspent(1n, '0xa', 9000), 0);
+});
+await test('spent deposits survive a save, and one is dropped an hour after its cashout landed', dir => {
+  let at = 1000;
+  const a = createSpentDeposits({ now: () => at }), s = store(dir);
+  a.busted(1n, '0xa', 1000); a.cashedOut(1n, '0xb', 700); a.paid(1n, '0xb');
+  s.save({ tables: [midHand()], spent: a.entries() });
+  const snap = s.load();
+  assert.deepEqual([snap.damaged, snap.tables.length, snap.spent.length], [0, 1, 2]);
+  const b = createSpentDeposits({ now: () => at });
+  b.load([...snap.spent, { tableId: 'x', addr: '0xc', deposit: 1 }, { tableId: '1', addr: '0xc', deposit: null }]);
+  assert.deepEqual(b.entries(), a.entries());
+  at += 3_600_001;
+  assert.deepEqual(b.entries().map(e => e.addr), ['0xa']);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
