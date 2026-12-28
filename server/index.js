@@ -1313,6 +1313,7 @@ async function handleHandOver(t, result) {
       wentToShowdown: t.wentToShowdown,
       pot: result.pot, tableId: String(t.id), handNonce: t.handNonce,
     });
+    saveTables();
     scheduleNextHand(t);
     return;
   }
