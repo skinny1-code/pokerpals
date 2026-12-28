@@ -36,6 +36,10 @@ export function createCashoutRelay({
   stashCashout = (t, addr, msg) => t.pendingCashouts.set(addr, msg),
   waitTimeoutMs = DEFAULT_WAIT_TIMEOUT_MS,
   inFlightMaxMs = DEFAULT_INFLIGHT_MAX_MS,
+  // Bookkeeping for a restart (server/tableRecovery.js). onSigned runs before the
+  // signature leaves this process, onPaid once the payment is confirmed.
+  onSigned = () => {},  // (t, addr, amount, nonce)
+  onPaid   = () => {},  // (t, addr)
 }) {
   const info = (log.info || log.log || (() => {})).bind(log);
   const error = (log.error || (() => {})).bind(log);
@@ -69,6 +73,7 @@ export function createCashoutRelay({
       error(`[Server] signCashOut error for ${addr}: ${e.message}`);
       return;
     }
+    onSigned(t, addr, amount, nonce);
     const sigMsg = { type: 'CASHOUT_SIG', amount, sig, nonce, tableId: String(t.id) };
 
     // Skip sponsorship if disabled or the operator is low on gas — we must never
@@ -122,6 +127,11 @@ export function createCashoutRelay({
     }));
 
     tx.wait()
+      .then(rcpt => {
+        // Recorded even when the timeout below has already answered the player.
+        if (rcpt && rcpt.status === 1) onPaid(t, addr);
+        return rcpt;
+      })
       .then(rcpt => answer(() => {
         if (rcpt && rcpt.status === 1) {
           deliverCashout(t, addr, ws, {

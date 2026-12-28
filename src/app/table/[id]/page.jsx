@@ -799,8 +799,19 @@ function TablePageInner() {
             </div>
           )}
 
+          {/* The server restarted and is holding the table for its players */}
+          {gameState?.resuming && (
+            <div className="glass-strong pop-in" role="status" style={{
+              padding:'12px 16px', marginBottom:16, textAlign:'center', fontSize:12, color:'#d9c08a',
+            }}>
+              The server restarted. {gameState.resuming.waitingFor > 0
+                ? `Waiting for ${gameState.resuming.waitingFor} player${gameState.resuming.waitingFor === 1 ? '' : 's'} to reconnect…`
+                : 'Checking the table, one moment…'}
+            </div>
+          )}
+
           {/* Waiting for players — prominent banner in main area */}
-          {gameState?.phase === 'waiting' && heroPlayer && (
+          {gameState?.phase === 'waiting' && !gameState.resuming && heroPlayer && (
             <div className="glass-strong pop-in" style={{
               padding:'22px 24px', marginBottom:16, textAlign:'center',
               boxShadow:'var(--shadow-md), 0 0 28px rgba(16,185,129,.1)',
