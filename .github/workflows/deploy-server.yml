@@ -9,6 +9,12 @@ on:
       - 'package*.json'
   workflow_dispatch:
 
+# One deploy at a time: back-to-back merges queue instead of racing for the
+# single machine and its pvp_data volume (Dec 27: v53 and v55 failed this way).
+concurrency:
+  group: fly-deploy-pokerpals-server
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -28,7 +34,8 @@ jobs:
           echo "Token is set (${#FLY_API_TOKEN} chars)"
 
       - name: Single machine + data volume in the machines' real region
-        # The WS server keeps all table state in memory, so it MUST run as ONE
+        # The WS server runs all tables from memory (the volume only holds the copy
+        # it restarts from, server/tableStore.js), so it MUST run as ONE
         # machine — two machines behind the LB would split players across two
         # different game states. One machine also needs exactly one pvp_data
         # volume (fly.toml mounts it at /data), and it must be in the region the

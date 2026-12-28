@@ -15,7 +15,8 @@ primary_region = 'ams'
   PORT = '4000'
   DATA_DIR = '/data'
 
-# Durable storage for claimed usernames — without this, every deploy wipes them.
+# Durable storage for claimed usernames and for live tables (tables.jsonl, see
+# server/tableStore.js) — without this, every deploy wipes them.
 # Create once with: fly volumes create pvp_data --region iad --size 1
 [mounts]
   source = 'pvp_data'

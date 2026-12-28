@@ -21,6 +21,10 @@ import { chooseSeat } from "./seating.js";
 import { parseFrame, logSafe } from "./frame.js";
 import { createRoomAccess } from "./roomAccess.js";
 import { resolveChainId, chainInfo, pickRpcUrl, pickManifest, checkTestnetFlags } from "./chainConfig.js";
+import {
+  createTableStore, isInHand, recordProblem, loadTable, handProblem, voidHand,
+} from "./tableStore.js";
+import { checkAgainstChain, createCashoutLedger } from "./tableRecovery.js";
 import { SUITS, RANKS, RV, makeDeck, shuffle, evalFive, compareHands, best7, bestOmaha } from "./handEval.js";
 
 // Prevent unhandled rejections from crashing the server
@@ -363,6 +367,17 @@ const ACTION_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS) || 30_000;
 // One manual "+30 secs" extension allowed per turn, requested via EXTEND_TURN.
 const TURN_EXTENSION_MS = Number(process.env.TURN_EXTENSION_MS) || 30_000;
 
+// Apart from PokerTable, because a cashout can outlive the table it is owed on.
+async function signCashOutFor(tableId, player, amount, nonce) {
+  // Must match PokerEscrow.cashOut's chainId + address-bound digest.
+  assertChainIdReady();
+  const digest = ethers.solidityPackedKeccak256(
+    ['string','uint256','address','uint256','address','uint256','uint256'],
+    ['CASHOUT', CHAIN_ID, ESCROW_ADDR, BigInt(tableId), player, BigInt(amount), BigInt(nonce)]
+  );
+  return operator.signMessage(ethers.getBytes(digest));
+}
+
 // ─── GAME STATE MACHINE ───────────────────────────────────────────────────────
 class PokerTable {
   constructor(id, config) {
@@ -382,6 +397,11 @@ class PokerTable {
     this.bustedSeats     = new Map(); // addr => { seatIndex, ws }
     this.creator      = null;   // first player to sit
     this.isActive     = false;  // mirrors on-chain TableStatus.Active
+    // After a restart: nobody can act until the players are back (see RESTART).
+    this.paused       = false;
+    this.resumeBy     = null;   // when play goes on without whoever is missing
+    this.settledNonce = null;   // last hand whose settlement has gone out
+    this.handResult   = null;   // how the hand on show ended
   }
 
   seat(player, preferredSeat) {
@@ -426,6 +446,7 @@ class PokerTable {
     // end. Folding everyone out wins the pot without showing anything.
     this.wentToShowdown  = false;
     this.showdownSeats   = new Set();
+    this.handResult      = null;
     const n         = this.players.length;
     const holeCount = this.config.gameType === 1 ? 4 : 2;
 
@@ -657,10 +678,11 @@ class PokerTable {
     const topGroup = rankedGroups[0] || [];
     const winners  = topGroup.filter(a => (payouts.get(a) || 0) > 0);
 
-    return {
+    this.handResult = {
       winners: winners.length ? winners : [...payouts.keys()],
       results, pot: this.pot, payouts, refunds, pots,
     };
+    return this.handResult;
   }
 
   /** Whether `p`'s hole cards are visible to `forAddr`. See server/reveal.js. */
@@ -704,17 +726,11 @@ class PokerTable {
   }
 
   async signCashOut(player, amount, nonce) {
-    // Must match PokerEscrow.cashOut's chainId + address-bound digest.
-    assertChainIdReady();
-    const digest = ethers.solidityPackedKeccak256(
-      ['string','uint256','address','uint256','address','uint256','uint256'],
-      ['CASHOUT', CHAIN_ID, ESCROW_ADDR, BigInt(this.id), player, BigInt(amount), BigInt(nonce)]
-    );
-    return operator.signMessage(ethers.getBytes(digest));
+    return signCashOutFor(this.id, player, amount, nonce);
   }
 
   pubState(forAddr) {
-    const activePlayer = this.phase !== 'waiting' && this.phase !== 'showdown'
+    const activePlayer = this.phase !== 'waiting' && this.phase !== 'showdown' && !this.paused
       ? this.players[this.actionIdx]
       : null;
     return {
@@ -733,6 +749,8 @@ class PokerTable {
       creator:         this.creator ?? null,
       handNonce:       this.handNonce,
       room:            roomAccess.publicRoom(this.room),
+      // Set while a table waits for its players after a server restart.
+      resuming:        this.paused ? { waitingFor: missingPlayers(this).length, until: this.resumeBy } : null,
       anyLocked:  this.players.some(p => (p.cashoutLockedUntil ?? 0) > this.handNonce),
       players: this.players.map(p => ({
         addr:               p.addr,
@@ -900,6 +918,7 @@ const server = createServer((req, res) => {
     if (health.rpc.ok === false)        degraded.push('rpc-unreachable');
     if (health.operator.lowGas)         degraded.push('operator-low-gas');
     if (health.lastMarkHuman && !health.lastMarkHuman.ok) degraded.push('last-markhuman-failed');
+    if (PERSIST_TABLES && !tableStore.status.ok) degraded.push('table-saves-failing');
     res.writeHead(200);
     return res.end(JSON.stringify({
       status: degraded.length ? 'degraded' : 'ok',
@@ -914,6 +933,9 @@ const server = createServer((req, res) => {
       rpc: health.rpc,
       lastMarkHuman: health.lastMarkHuman,
       usernameStore: storeStatus(),
+      tableStore: PERSIST_TABLES
+        ? { ...tableStore.status, restored: restoreInfo, waitingForPlayers: [...tables.values()].filter(t => t.paused).length }
+        : { off: true },
       flags: {
         skipHumanCheck: process.env.TESTNET_SKIP_HUMAN_CHECK === 'true',
         skipChainVerify: process.env.TESTNET_SKIP_CHAIN_VERIFY === 'true',
@@ -999,6 +1021,11 @@ function send(ws, data) {
 // players self-submit. Auto-pauses when the operator wallet is low on gas.
 const { relayOrSignCashOut } = createCashoutRelay({
   escrow, health, send, queueOperatorTx,
+  onSigned: (t, addr, amount, nonce) => {
+    cashoutLedger.signed(t.id, addr, amount, nonce);
+    saveTables({ durable: true });
+  },
+  onPaid: (t, addr) => { cashoutLedger.paid(t.id, addr); saveTables(); },
   stashCashout: (t, addr, msg) => stashCashout(t.id, addr, msg),
   isSocketOpen: ws => ws?.readyState === WebSocket.OPEN,
   shortAddr,
@@ -1006,6 +1033,9 @@ const { relayOrSignCashOut } = createCashoutRelay({
 });
 
 function broadcastTable(t) {
+  // Saved before anyone is told, so no player ever acts on a state that a
+  // restart would take back.
+  saveTables();
   t.players.forEach(p => {
     if (p.ws?.readyState === WebSocket.OPEN)
       send(p.ws, { type: 'GAME_STATE', state: t.pubState(p.addr) });
@@ -1025,10 +1055,11 @@ function broadcastTable(t) {
 // turnStartedAt, so repeated calls during the same turn don't reset the countdown.
 function scheduleActionTimer(t) {
   if (t.actionTimer) { clearTimeout(t.actionTimer); t.actionTimer = null; }
-  if (t.phase === 'waiting' || t.phase === 'showdown') return;
+  if (t.phase === 'waiting' || t.phase === 'showdown' || t.paused) return;
   const active = t.players[t.actionIdx];
   if (!active || active.folded || active.allIn || active.isBot) return;
-  const timeout = ACTION_TIMEOUT_MS + (t.turnExtraMs || 0);
+  // Someone who did not come back after a restart has had their wait already.
+  const timeout = active.absent ? ABSENT_ACT_MS : ACTION_TIMEOUT_MS + (t.turnExtraMs || 0);
   const remaining = Math.max(0, timeout - (Date.now() - (t.turnStartedAt || Date.now())));
   t.actionTimer = setTimeout(() => onActionTimeout(t, active.addr), remaining);
 }
@@ -1066,7 +1097,7 @@ function spawnBot(t, buyIn, count = 1) {
 }
 
 function maybeBotAct(t) {
-  if (t.botActPending) return;
+  if (t.botActPending || t.paused) return;
   const active = t.phase !== 'waiting' && t.phase !== 'showdown' ? t.players[t.actionIdx] : null;
   if (!active?.isBot || active.folded) return;
   t.botActPending = true;
@@ -1114,7 +1145,7 @@ function broadcastToTable(t, msg) {
 // (phase only flips once start() actually runs), and each would otherwise queue
 // its own redundant t.start() — re-dealing and re-deducting blinds every time.
 function maybeAutoStart(t) {
-  if (t.players.length < 2 || t.phase !== 'waiting' || t.autoStartPending) return;
+  if (t.players.length < 2 || t.phase !== 'waiting' || t.autoStartPending || t.paused) return;
   t.isActive = true;
   t.autoStartPending = true;
   setTimeout(() => {
@@ -1172,6 +1203,9 @@ async function signAndRemovePlayer(t, addr, ws) {
 
   const amount = p.chips;
   const midHand = t.phase !== 'waiting' && t.phase !== 'showdown';
+  // Noted in the same step that empties the seat, so every save from here on has
+  // either the seat or the debt, never neither and never both.
+  if (amount > 0 && !t.playMoney) cashoutLedger.owe(t.id, addr, amount);
 
   if (midHand) {
     // Leaving mid-hand does NOT take the player out of t.players. Whatever they
@@ -1224,6 +1258,7 @@ async function signAndRemovePlayer(t, addr, ws) {
   // PromotionsPool separately.
   // Only chips backed by a verified on-chain deposit may become a cashout.
   if (amount > 0 && !t.playMoney) {
+    saveTables({ durable: true }); // the seat is gone on disk before money can move
     await relayOrSignCashOut(t, addr, amount, ws);
   }
 
@@ -1270,6 +1305,7 @@ async function handleHandOver(t, result) {
   // hand is over, or it sits in showdown forever.
   if (!paidTo.length || result.pot <= 0) {
     console.log(`[Server] table ${t.id} hand ${t.handNonce}: nothing contested — no settlement needed`);
+    t.settledNonce = t.handNonce;
     broadcastToTable(t, {
       type: 'HAND_OVER', winners: [], shares: [],
       showdownWinners: result.winners,
@@ -1331,6 +1367,11 @@ async function handleHandOver(t, result) {
     }
   }
 
+  // Marked after the signature went out, not before. A stop in between issues the
+  // identical signature again at the next boot, and the escrow takes it once.
+  t.settledNonce = t.handNonce;
+  saveTables();
+
   scheduleNextHand(t);
 }
 
@@ -1338,7 +1379,8 @@ async function handleHandOver(t, result) {
 // must call this, including one that settles nothing — otherwise the table sits
 // in showdown forever.
 function scheduleNextHand(t) {
-  setTimeout(() => {
+  setTimeout(async () => {
+    if (t.players.some(p => p.absent)) await dropAbsent(t);
     // Remove bust players (0 chips) before the next hand, but keep their seat
     // reserved in bustedSeats so a REBUY_CONFIRMED can re-seat them.
     // Seats held only to keep a departed player's dead money in the finished
@@ -1399,7 +1441,7 @@ wss.on('connection', (ws, req) => {
   // terminate rather than negotiate.
   let abusive = false;
   ws.on('message', async (raw) => {
-    if (abusive) return;
+    if (abusive || shuttingDown) return;
     if (!conn.allowMessage()) {
       abusive = true;
       console.warn(`[WS] rate limit hit by ${ip} — closing`);
@@ -1499,8 +1541,13 @@ wss.on('connection', (ws, req) => {
           const addr = client.addr;
           if (!addr) return send(ws, { type: 'ERROR', error: 'Not authenticated' });
 
+          // Coming back to a seat they already hold needs nothing from the chain: it
+          // grants no chips. Asking anyway would lock players out of their own
+          // table when the RPC is slow, which is when everyone reconnects at once.
+          const returning = !!t && (t.players.some(p => p.addr === addr) || t.bustedSeats.has(addr));
+
           // Freeroll tables are a staker perk — tier >= 1 (25K+ SALOON staked) to sit.
-          if (t?.isFreeroll) {
+          if (t?.isFreeroll && !returning) {
             const tier = await getStakeTier(addr);
             if (tier < 1) {
               return send(ws, { type: 'ERROR',
@@ -1565,7 +1612,7 @@ wss.on('connection', (ws, req) => {
             onChainDeposit = (typeof req === 'number' && isFinite(req) && req > 0)
               ? Math.max(min, Math.min(max, req))
               : min;
-          } else {
+          } else if (!returning) {
             try {
               onChainDeposit = Number(await escrow.getPlayerDeposit(BigInt(tableId), addr));
             } catch (e) {
@@ -1611,8 +1658,10 @@ wss.on('connection', (ws, req) => {
           const existing = t.players.find(p => p.addr === addr);
           if (existing) {
             existing.ws = ws;
+            existing.absent = false;
             clients.set(ws, { ...client, tableId: tidKey });
             broadcastTable(t);
+            tryResume(t);
             return;
           }
 
@@ -1662,6 +1711,7 @@ wss.on('connection', (ws, req) => {
           const safeAmount = typeof amount === 'number' && isFinite(amount) && amount >= 0 ? amount : 0;
           const t = tables.get(String(tableId));
           if (!t) return;
+          if (t.paused) return send(ws, { type: 'ERROR', error: RESUMING_MSG });
           const reactionMs = t.turnStartedAt ? Date.now() - t.turnStartedAt : null;
           const result = t.applyAction(client.addr, action, safeAmount);
           if (result?.error) return send(ws, { type: 'ERROR', error: result.error });
@@ -1677,6 +1727,7 @@ wss.on('connection', (ws, req) => {
           const { tableId } = payload;
           const t = tables.get(String(tableId));
           if (!t) return;
+          if (t.paused) return send(ws, { type: 'ERROR', error: RESUMING_MSG });
           const active = t.players[t.actionIdx];
           if (!active || active.addr !== client.addr)
             return send(ws, { type: 'ERROR', error: 'Not your turn' });
@@ -1787,6 +1838,7 @@ wss.on('connection', (ws, req) => {
         case 'LEAVE_TABLE': {
           const { tableId } = payload;
           const t = tables.get(String(tableId));
+          if (t?.paused) { send(ws, { type: 'ERROR', error: RESUMING_MSG }); break; }
           if (t) {
             // Creator restriction: can't leave while another player has an active lock
             const isCreator = t.creator === client.addr;
@@ -1846,9 +1898,17 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', async () => {
     const client = clients.get(ws);
+    // The server is the one leaving. Nobody gives up a seat over that.
+    if (shuttingDown) return;
     if (client?.tableId) {
       const t = tables.get(client.tableId);
-      if (t) {
+      if (t?.paused) {
+        // Dropped again while the table waits after a restart: the seat stays
+        // theirs until the wait is over, like everyone else's.
+        const seat = t.players.find(p => p.ws === ws) || [...t.bustedSeats.values()].find(b => b.ws === ws);
+        if (seat) seat.ws = null;
+        broadcastTable(t);
+      } else if (t) {
         await signAndRemovePlayer(t, client.addr, null); // null ws = store pending cashout
         broadcastTable(t);
       }
@@ -1857,4 +1917,252 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`Saloon WS server on :${PORT}`));
+// ─── RESTART ─────────────────────────────────────────────────────────────────
+// Live tables are written to DATA_DIR on every change and read back at boot, so a
+// deploy does not wipe them. See server/tableStore.js for the file, and
+// server/tableRecovery.js for the check against the escrow.
+//
+// At boot nobody is connected yet. A restored table is paused until its players
+// are back, or for TABLE_RECONNECT_MS at most. Then the hand goes on from the
+// same cards, bets and turn, with a full turn clock. Whoever is still missing is
+// checked or folded when it is their turn (an all-in player still sees the hand
+// out) and leaves the table after the hand, the same as any dropped connection.
+// If nobody at all came back the hand is called off and the bets are returned.
+const PERSIST_TABLES     = process.env.PERSIST_TABLES !== 'false';
+const TABLE_RECONNECT_MS = Number(process.env.TABLE_RECONNECT_MS) || 90_000;
+const ABSENT_ACT_MS      = 1000;
+// A hand that has been stopped for longer than this is not played on.
+const HAND_MAX_AGE_MS    = Number(process.env.HAND_MAX_AGE_MS) || 10 * 60 * 1000;
+// A save older than this is not used at all: it is more likely to be left over
+// from an earlier build or a backup than from the server's last minute.
+const TABLE_MAX_AGE_MS   = Number(process.env.TABLE_MAX_AGE_MS) || 24 * 60 * 60 * 1000;
+const RESUMING_MSG = 'The server restarted. Play goes on as soon as everyone has reconnected.';
+
+const skipsChain  = process.env.TESTNET_SKIP_CHAIN_VERIFY === 'true';
+const storeMeta   = { chainId: BOOT_CHAIN_ID, escrow: ESCROW_ADDR.toLowerCase(), verified: !skipsChain };
+const tableStore  = createTableStore({
+  dir:  process.env.DATA_DIR || join(__dirname, 'data'),
+  key:  Buffer.from(ethers.getBytes(ethers.keccak256(ethers.toUtf8Bytes(`${OPERATOR_KEY}:table-store-v1`)))),
+  meta: storeMeta,
+});
+const cashoutLedger = createCashoutLedger();
+const restoreInfo   = { tables: 0, handsResumed: 0, handsVoided: 0, setAside: 0, cashoutsOwed: 0 };
+let shuttingDown = false;
+let restored     = false; // no save may replace the file before it has been read
+
+function saveTables(opts = {}) {
+  if (!PERSIST_TABLES || !restored) return;
+  tableStore.save({ tables: tables.values(), cashouts: cashoutLedger.entries(), ...opts });
+}
+
+const missingPlayers = t =>
+  t.players.filter(p => !p.isBot && !p.leaving && p.ws?.readyState !== WebSocket.OPEN);
+
+function restoreTables() {
+  if (!PERSIST_TABLES) { console.warn('[Restore] PERSIST_TABLES=false: a restart will wipe live tables'); return; }
+  const snap = tableStore.load();
+  restored = true;
+  if (!snap.ok) {
+    restoreInfo.setAside++;
+    console.error(`[Restore] the saved tables could not be used (${snap.reason}). Starting empty; a copy was set aside.`);
+    return;
+  }
+  if (snap.empty) return;
+  if (snap.damaged) {
+    restoreInfo.setAside += snap.damaged;
+    console.error(`[Restore] ${snap.damaged} saved record(s) were damaged and are lost. A copy was set aside.`);
+  }
+
+  const sameEscrow = snap.header.escrow === storeMeta.escrow && snap.header.chainId === storeMeta.chainId;
+  if (sameEscrow) {
+    cashoutLedger.load(snap.cashouts);
+    for (const c of cashoutLedger.entries()) cutOffCashouts.add(c);
+  }
+  else if (snap.cashouts.length) refuse(snap.cashouts.map(c => ({ k: 'cashout', c })), 'cashouts belong to another escrow');
+
+  for (const rec of snap.tables) {
+    const why = recordProblem(rec)
+      || (snap.ageMs > TABLE_MAX_AGE_MS && 'the save is too old')
+      || (!rec.playMoney && !sameEscrow && 'the save belongs to another escrow')
+      // Chips handed out while deposits were not being checked are backed by
+      // nothing, and must not turn into real ones when the flag comes off.
+      || (!rec.playMoney && snap.header.verified !== storeMeta.verified && 'deposit checks were switched since the save')
+      || (rec.isPermanent && !tables.has(String(rec.id)) && 'this table is no longer offered');
+    if (why) { refuse([{ k: 'table', t: rec }], `table ${rec?.id}: ${why}`); continue; }
+
+    const seeded = tables.get(String(rec.id));
+    const cards  = tableStore.cardsOf(rec);
+    const t = loadTable(new PokerTable(BigInt(rec.id), seeded ? seeded.config : rec.config), rec, cards);
+    if (seeded) for (const k of ['name', 'isPermanent', 'isFreeroll', 'playMoney']) t[k] = seeded[k];
+
+    if (isInHand(t)) {
+      const problem = snap.ageMs > HAND_MAX_AGE_MS ? 'it stopped too long ago'
+        : !cards ? 'the cards could not be opened' : handProblem(t);
+      if (problem) callOff(t, problem);
+    }
+    t.paused = true;
+    t.onHold = !t.playMoney && !skipsChain; // until the escrow has been asked
+    if (t.onHold) t.savedRecord = rec;
+    tables.set(String(rec.id), t);
+    restoreInfo.tables++;
+    console.log(`[Restore] table ${t.id}: ${t.players.length} seated, ${t.phase}, hand ${t.handNonce}`);
+  }
+  restoreInfo.cashoutsOwed = cashoutLedger.entries().length;
+  saveTables({ durable: true });
+}
+
+function refuse(records, reason) {
+  restoreInfo.setAside++;
+  tableStore.setAside(records.map(tableStore.line).join(''), 'refused');
+  console.error(`[Restore] not restored, a copy was set aside: ${reason}`);
+}
+
+function callOff(t, reason) {
+  voidHand(t);
+  restoreInfo.handsVoided++;
+  console.warn(`[Restore] table ${t.id} hand ${t.handNonce} called off, bets returned: ${reason}`);
+}
+
+// Start the clock once the server is listening, since no one can come back sooner.
+function beginResume() {
+  for (const t of tables.values()) {
+    if (!t.paused) continue;
+    waitForPlayers(t, TABLE_RECONNECT_MS);
+    if (t.onHold) askEscrow(t); else tryResume(t);
+  }
+  deliverOwedCashouts();
+  setInterval(deliverOwedCashouts, 60_000).unref();
+  // Keeps `savedAt` honest on a quiet table, so its age is how long we were down.
+  setInterval(() => saveTables({ force: true }), 60_000).unref();
+}
+
+function waitForPlayers(t, ms) {
+  t.resumeBy = Date.now() + ms;
+  clearTimeout(t.resumeTimer);
+  t.resumeTimer = setTimeout(() => tryResume(t), ms + 10);
+}
+
+async function askEscrow(t, attempt = 0) {
+  let verdict;
+  try { verdict = await checkAgainstChain(t, escrow); }
+  catch (e) {
+    console.error(`[Restore] table ${t.id} is on hold, the escrow could not be read: ${e.shortMessage || e.message}`);
+    setTimeout(() => askEscrow(t, attempt + 1), Math.min(30_000, 2000 * 2 ** attempt));
+    return;
+  }
+  if (!verdict.ok) {
+    refuse([{ k: 'table', t: t.savedRecord }], `table ${t.id}: ${verdict.reason}`);
+    clearTimeout(t.resumeTimer);
+    tables.delete(String(t.id));
+    for (const p of t.players) send(p.ws, { type: 'ERROR', error: 'This table could not be brought back after a server restart. Reload the page to join it again.' });
+    saveTables();
+    return;
+  }
+  if (verdict.voided) restoreInfo.handsVoided++;
+  for (const a of verdict.removed)  console.warn(`[Restore] table ${t.id}: ${shortAddr(a)} has nothing left in the escrow, seat freed`);
+  for (const c of verdict.credited) console.log(`[Restore] table ${t.id}: ${shortAddr(c.addr)} rebought ${c.amount} while the server was down`);
+  t.onHold = false;
+  t.savedRecord = null;
+  // A slow RPC must not eat into the time players get to come back.
+  if (t.resumeBy < Date.now() + 20_000) waitForPlayers(t, Math.min(20_000, TABLE_RECONNECT_MS));
+  broadcastTable(t);
+  tryResume(t);
+}
+
+/** Go on with a paused table once everyone is back, or once the wait is over. */
+function tryResume(t) {
+  if (!t.paused || t.onHold || shuttingDown) return;
+  const missing = missingPlayers(t);
+  if (missing.length && Date.now() < t.resumeBy) return;
+  const unsettled = t.phase === 'showdown' && t.handResult && t.settledNonce !== t.handNonce;
+  if (unsettled && !chainIdResolved) return waitForPlayers(t, 2000); // could not sign yet
+
+  const humans = t.players.filter(p => !p.isBot && !p.leaving);
+  t.paused = false;
+  t.resumeBy = null;
+  clearTimeout(t.resumeTimer);
+  for (const p of missing) p.absent = true;
+
+  if (isInHand(t) && humans.length && missing.length === humans.length) callOff(t, 'nobody came back');
+  console.log(`[Restore] table ${t.id} resumes in ${t.phase}, ${humans.length - missing.length} of ${humans.length} players back`);
+
+  if (isInHand(t)) {
+    restoreInfo.handsResumed++;
+    t.turnStartedAt = Date.now();
+    t.turnExtraMs   = 0;
+    t.turnExtended  = false;
+    broadcastTable(t);
+  } else if (t.phase === 'showdown') {
+    broadcastTable(t);
+    // The hand was decided. If its settlement had not gone out yet, send it now;
+    // the winners and the amounts are the saved ones, so the signature is too.
+    if (unsettled) {
+      handleHandOver(t, t.handResult).catch(e => console.error('[Restore] handleHandOver:', e.message));
+    } else scheduleNextHand(t);
+  } else {
+    dropAbsent(t).then(() => { broadcastTable(t); maybeAutoStart(t); })
+      .catch(e => console.error('[Restore] dropAbsent:', e.message));
+  }
+}
+
+/** Between hands: whoever never came back leaves, as a dropped connection would. */
+async function dropAbsent(t) {
+  for (const p of t.players.filter(x => x.absent && !x.leaving)) {
+    if (p.ws?.readyState === WebSocket.OPEN) { p.absent = false; continue; }
+    await signAndRemovePlayer(t, p.addr, null);
+  }
+}
+
+// Cashouts that a stop may have cut off. One that was never signed is signed now;
+// one that was signed but is not on chain goes back to its player to submit. Later
+// passes pick up any whose signing failed, for example while the RPC was down.
+const cutOffCashouts = new Set(); // entries read from the save, not dealt with yet
+let deliveringOwed = false;
+async function deliverOwedCashouts() {
+  if (deliveringOwed || shuttingDown) return;
+  deliveringOwed = true;
+  for (const c of cashoutLedger.entries()) {
+    const neverSigned = c.nonce == null && Date.now() - c.at > 60_000;
+    if (!cutOffCashouts.has(c) && !neverSigned) continue;
+    try {
+      const onChain = Number(await escrow.cashOutNonce(BigInt(c.tableId), c.addr));
+      if (c.nonce != null && onChain > c.nonce) {
+        cashoutLedger.paid(c.tableId, c.addr);
+        cutOffCashouts.delete(c);
+        continue;
+      }
+      const nonce = c.nonce ?? onChain;
+      const sig   = await signCashOutFor(c.tableId, c.addr, c.amount, nonce);
+      cashoutLedger.signed(c.tableId, c.addr, c.amount, nonce);
+      saveTables({ durable: true });
+      cutOffCashouts.delete(c);
+      stashCashout(c.tableId, c.addr, { type: 'CASHOUT_SIG', amount: c.amount, sig, nonce, tableId: c.tableId });
+      for (const [ws, cl] of clients) if (cl.addr === c.addr.toLowerCase()) flushPendingCashouts(c.addr, ws);
+      console.log(`[Restore] cashout still owed to ${shortAddr(c.addr)} at table ${c.tableId}, ready for them to collect`);
+    } catch (e) {
+      console.error(`[Restore] cashout owed to ${shortAddr(c.addr)} not ready yet: ${e.shortMessage || e.message}`);
+    }
+  }
+  saveTables();
+  deliveringOwed = false;
+}
+
+// Fly stops a machine with SIGINT and allows 5 seconds. Everything is already on
+// disk; this makes sure of it, and tells the browsers to come back.
+function shutDown(signal) {
+  if (shuttingDown) return;
+  saveTables({ durable: true, force: true });
+  shuttingDown = true;
+  console.log(`[Server] ${signal}: tables saved, closing ${clients.size} connection(s)`);
+  for (const ws of clients.keys()) ws.close(1012, 'server restarting');
+  server.close();
+  setTimeout(() => process.exit(0), 300);
+}
+process.on('SIGINT',  () => shutDown('SIGINT'));
+process.on('SIGTERM', () => shutDown('SIGTERM'));
+
+restoreTables();
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Saloon WS server on :${PORT}`);
+  beginResume();
+});
