@@ -9,6 +9,12 @@ on:
       - 'package*.json'
   workflow_dispatch:
 
+# One deploy at a time: back-to-back merges queue instead of racing for the
+# single machine and its pvp_data volume (Dec 27: v53 and v55 failed this way).
+concurrency:
+  group: fly-deploy-pokerpals-server
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
