@@ -92,10 +92,10 @@
     "ws": "^8.23.2",
     "zod": "^4.6.7",
     "@babel/core": {
-      "semver": "^6.3.2"
+      "semver": "^7.0.0"
     },
     "@babel/helper-compilation-targets": {
-      "semver": "^6.3.2"
+      "semver": "^7.0.0"
     },
     "@reown/appkit": {
       "semver": "^7.8.6"
