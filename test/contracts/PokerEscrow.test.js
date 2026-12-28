@@ -407,6 +407,30 @@ describe("PokerEscrow", () => {
       await operator.signMessage(ethers.getBytes(d2))), "Bad pot");
   });
 
+  it("settle does not lower what cashOut will pay, so the server must never sign both", async () => {
+    const escrowAddr = await escrow.getAddress();
+    await escrow.createTable(BUY_IN, BB, 2, 0, 0);
+    for (const p of [player1, player2]) {
+      await token.connect(p).approve(escrowAddr, BUY_IN + FEE);
+      await escrow.connect(p).buyIn(1);
+    }
+    // player1 wins BB from player2. The server keeps it in the stacks.
+    const stack1 = BUY_IN + BB, stack2 = BUY_IN - BB, pot = BB * 2n;
+    const before = await token.balanceOf(player1.address);
+
+    const d = await settleDigest(ethers, escrow, 1n, 0n, pot, [player1.address], [1000n]);
+    await escrow.settle(1n, 0n, pot, [player1.address], [1000n], await operator.signMessage(ethers.getBytes(d)));
+    const c1 = await cashoutDigest(ethers, escrow, 1n, player1.address, stack1, 0n);
+    await escrow.cashOut(1n, player1.address, stack1, 0n, await operator.signMessage(ethers.getBytes(c1)));
+
+    // Paid for the stack and for the pot inside it, and player2 cannot be paid.
+    expect(await token.balanceOf(player1.address) - before > stack1).to.equal(true);
+    const c2 = await cashoutDigest(ethers, escrow, 1n, player2.address, stack2, 0n);
+    await expectReverted(
+      escrow.cashOut(1n, player2.address, stack2, 0n, await operator.signMessage(ethers.getBytes(c2))),
+      "Exceeds pot");
+  });
+
   // ─── rakeback ───────────────────────────────────────────────────────────────
 
   it("rakeback: accrues after settle and is claimable", async () => {
