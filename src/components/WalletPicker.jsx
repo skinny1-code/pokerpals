@@ -84,7 +84,7 @@ export default function WalletPicker({
           padding:'8px 12px', color:'var(--gold)', fontSize:11, fontWeight:600 }}>
           <span style={{ width:6, height:6, borderRadius:'50%', background:'var(--gold)',
             animation:'live-dot 1s infinite' }} />
-          Connecting… approve in your wallet
+          Connecting… confirm in your wallet
         </div>
       )}
       {connectStatus === 'error' && connectError && (

@@ -8,6 +8,7 @@ import { defineChain } from "viem";
 import { arbitrum, arbitrumSepolia } from "wagmi/chains";
 import { injected, walletConnect } from "wagmi/connectors";
 import { farcasterMiniApp } from "@farcaster/miniapp-wagmi-connector";
+import { approvalRefusal } from "../../lib/approvalGuard.js";
 
 // ─── ROBINHOOD CHAIN ────────────────────────────────────────────────────────
 // Robinhood Chain is an Arbitrum Orbit L2 (EVM-identical), so the same contracts
@@ -398,4 +399,22 @@ export async function hasAllowance(publicClient, owner, spender, needed, tokenAd
   } catch {
     return false; // can't read — fall back to approving
   }
+}
+
+// ─── THE ONLY APPROVAL THIS APP SENDS ───────────────────────────────────────
+// Every token approval goes through here, and src/lib/approvalGuard.js decides
+// whether it may be asked for: the game's test token only, on a test network,
+// to one of the game's own contracts, for the amount in hand. Anything else
+// throws before the wallet is opened. test/approvalGuard.test.mjs fails if an
+// approval is sent from anywhere else in src/.
+export async function approveTestToken(writeContractAsync, { token = SALOON, spender, amount, fees = {} }) {
+  const refusal = approvalRefusal({
+    token, spender, amount, chainId: EXPECTED_CHAIN, testToken: SALOON,
+    spenders: [ESCROW, STAKING, HANDLE, TOURNAMENT, TABLE_REGISTRY, LIQUIDITY_POOL].filter(Boolean),
+  });
+  if (refusal) throw new Error(refusal);
+  return writeContractAsync({
+    address: SALOON, abi: CHIPS_ABI, functionName: "approve",
+    args: [spender, amount], ...fees,
+  });
 }

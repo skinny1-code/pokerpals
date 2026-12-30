@@ -8,8 +8,7 @@ import { waitForTransactionReceipt } from "wagmi/actions";
 import { parseUnits, formatUnits } from "viem";
 import {
   wagmiConfig, safeFeeOverrides, hasAllowance,
-  CHIPS_ABI, SALOON, LIQUIDITY_POOL_ABI, LIQUIDITY_POOL, USDC_ADDR,
-} from "./core";
+  CHIPS_ABI, SALOON, LIQUIDITY_POOL_ABI, LIQUIDITY_POOL, USDC_ADDR, approveTestToken } from "./core";
 
 export function useLiquidityPool() {
   const { address }            = useAccount();
@@ -65,10 +64,7 @@ export function useLiquidityPool() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, LIQUIDITY_POOL, usdcAmt, USDC_ADDR))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: USDC_ADDR, abi: CHIPS_ABI, functionName: "approve",
-          args: [LIQUIDITY_POOL, usdcAmt], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { token: USDC_ADDR, spender: LIQUIDITY_POOL, amount: usdcAmt, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('buying');
@@ -96,10 +92,7 @@ export function useLiquidityPool() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, LIQUIDITY_POOL, chipsAmt))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [LIQUIDITY_POOL, chipsAmt], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: LIQUIDITY_POOL, amount: chipsAmt, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('redeeming');

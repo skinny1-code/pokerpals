@@ -69,7 +69,7 @@ export default function AuthGate({ children }) {
       }}>
         <div style={{ textAlign:'center' }}>
           <div style={{ fontSize:28, fontWeight:900, color:'var(--gold)', letterSpacing:1,
-            fontFamily:"'JetBrains Mono',monospace" }}>♠ Saloon</div>
+            fontFamily:"'JetBrains Mono',monospace" }}>♠ Pocket Poker</div>
           <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:8 }}>
             Choose a display name — free, no SALOON required
           </div>
@@ -120,10 +120,17 @@ export default function AuthGate({ children }) {
     }}>
       <div style={{ textAlign:'center' }}>
         <div style={{ fontSize:28, fontWeight:900, color:'var(--gold)', letterSpacing:1,
-          fontFamily:"'JetBrains Mono',monospace" }}>♠ Saloon</div>
+          fontFamily:"'JetBrains Mono',monospace" }}>♠ Pocket Poker</div>
         <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:8 }}>
-          Connect your wallet and sign in to play
+          Connect a wallet and sign one free message to play
         </div>
+      </div>
+
+      {/* What signing in can and cannot do. src/lib/approvalGuard.js enforces it. */}
+      <div style={{ maxWidth:300, fontSize:11, lineHeight:1.5, color:'var(--text-muted)', textAlign:'center' }}>
+        Signing in is free and moves nothing. The only approval this game can ask for
+        is its own test token, SALOON, on the test network. It never asks to approve
+        any other coin or any NFT.
       </div>
 
       {!isConnected ? (
@@ -168,7 +175,7 @@ export default function AuthGate({ children }) {
           )}
           <button onClick={signIn} className="btn btn-gold" disabled={status === 'signing'}
             style={{ padding:'9px 24px', fontSize:13, letterSpacing:.3, width:'100%' }}>
-            {status === 'signing' ? 'Check your wallet…' : 'Sign Message to Continue'}
+            {status === 'signing' ? 'Check your wallet…' : 'Sign in'}
           </button>
           {status === 'error' && (
             <div style={{ fontSize:11, color:'#e0473b', textAlign:'center' }}>
@@ -177,6 +184,9 @@ export default function AuthGate({ children }) {
           )}
         </div>
       )}
+      <div style={{ fontSize:10, color:'var(--text-muted)', textAlign:'center' }}>
+        A community member made game. Not by Pocket Pad.
+      </div>
     </div>
   );
 }

@@ -216,6 +216,14 @@ See `.env.example` for all required variables. Key groups:
 - **Testnet**: set `TESTNET_SKIP_HUMAN_CHECK=true` to bypass Gitcoin Passport; server calls `markHuman()` directly for any connecting wallet
 - **Chain selection (server + oracle)** (`server/chainConfig.js`): `CHAIN_ID` (or `NEXT_PUBLIC_CHAIN_ID`) picks the RPC (`RPC_URL` overrides; else `ROBINHOOD_RPC` / `ARB_SEPOLIA_RPC` / … per chain; else the public default) and the deployment manifest `deployments/<network>.json`, which must declare the same chainId. The manifest used to be hard-coded to Arbitrum Sepolia and the RPC fallback chain ignored `ROBINHOOD_RPC`, so a mainnet box would have driven testnet addresses over a mainnet RPC. On a real-money chain the server refuses to boot without a matching manifest, and refuses to boot at all if `TESTNET_SKIP_CHAIN_VERIFY`, `TESTNET_SKIP_HUMAN_CHECK` or `ENABLE_WS_BOTS` is true (`scripts/fly-deploy.sh` checks the same before touching the machine). With `CHAIN_ID` unset the legacy testnet defaults apply, with a warning.
 
+## Name and approvals
+
+The game is shown to players as **Pocket Poker** (it was "Saloon"). The token keeps its on-chain name and ticker, SALOON, because those are fixed in the deployed `ChipsToken`; the lobby logo artwork (`public/logo.png`) still reads "Poker Vs Player".
+
+**The app asks a wallet for one kind of approval only**: its own test token (SALOON), on a test network (Arbitrum Sepolia or Robinhood Chain Testnet), to one of its own contracts, for the exact amount of the action. No other coin, no NFT, no unlimited amount. `src/lib/approvalGuard.js` holds the rule; `approveTestToken()` in `src/hooks/wallet/core.js` is the only place an approval is sent, and it throws before the wallet opens if the rule says no. `test/approvalGuard.test.mjs` fails if an `approve`, `setApprovalForAll`, `increaseAllowance`, `permit` or typed-data signature is sent from anywhere else in `src/`. Consequences to keep in mind: buying SALOON with MockUSDC on `/buy` needs a USDC approval and is therefore refused, and nothing can be approved on a real-money chain until this rule is changed on purpose. This limits what the app requests; it cannot limit what a wallet does on other sites.
+
+Site sign-in is a free message signature (`useSiteAuth`), never a transaction, and the message says so.
+
 ## Security notes
 
 Mainnet launch runbook: `docs/LAUNCH-CHECKLIST.md` (key rotation → deploy → verify → multisig handover, in that order — the handover is irreversible and must come last). Slither triage: `docs/SLITHER.md`.

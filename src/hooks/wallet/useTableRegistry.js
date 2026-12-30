@@ -5,7 +5,7 @@ import { useState, useCallback, useEffect, useMemo } from "react";
 import { useAccount, useWriteContract, useWaitForTransactionReceipt, usePublicClient, useReadContract, useReadContracts } from "wagmi";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import { parseUnits, formatUnits, isAddress } from "viem";
-import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, REGISTRY_ABI, TABLE_REGISTRY, ERC721_META_ABI } from "./core";
+import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, REGISTRY_ABI, TABLE_REGISTRY, ERC721_META_ABI, approveTestToken } from "./core";
 
 export function useTableRegistry() {
   const { address }            = useAccount();
@@ -63,10 +63,7 @@ export function useTableRegistry() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, TABLE_REGISTRY, feeBN))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: 'approve',
-          args: [TABLE_REGISTRY, feeBN], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: TABLE_REGISTRY, amount: feeBN, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('leasing');
