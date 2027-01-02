@@ -1,4 +1,4 @@
-# Saloon — Brain Map & Reference
+# PokerPals — Brain Map & Reference
 
 > Keep this file private. Contains wallet addresses and role descriptions.
 > Private keys are stored only in `.env` (encrypted as `.env.enc`).
@@ -9,7 +9,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                        Saloon                              │
+│                        PokerPals                              │
 │                                                                 │
 │  Players ──WS──► Game Server ──signs──► Settlement Sig         │
 │                      │                       │                  │

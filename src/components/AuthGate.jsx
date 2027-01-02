@@ -69,7 +69,7 @@ export default function AuthGate({ children }) {
       }}>
         <div style={{ textAlign:'center' }}>
           <div style={{ fontSize:28, fontWeight:900, color:'var(--gold)', letterSpacing:1,
-            fontFamily:"'JetBrains Mono',monospace" }}>♠ Pocket Poker</div>
+            fontFamily:"'JetBrains Mono',monospace" }}>♠ PokerPals</div>
           <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:8 }}>
             Choose a display name — free, no SALOON required
           </div>
@@ -120,7 +120,7 @@ export default function AuthGate({ children }) {
     }}>
       <div style={{ textAlign:'center' }}>
         <div style={{ fontSize:28, fontWeight:900, color:'var(--gold)', letterSpacing:1,
-          fontFamily:"'JetBrains Mono',monospace" }}>♠ Pocket Poker</div>
+          fontFamily:"'JetBrains Mono',monospace" }}>♠ PokerPals</div>
         <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:8 }}>
           Connect a wallet and sign one free message to play
         </div>

@@ -218,7 +218,7 @@ See `.env.example` for all required variables. Key groups:
 
 ## Name and approvals
 
-The game is shown to players as **Pocket Poker** (it was "Saloon"). The token keeps its on-chain name and ticker, SALOON, because those are fixed in the deployed `ChipsToken`; the lobby logo artwork (`public/logo.png`) still reads "Poker Vs Player".
+The game is shown to players as **PokerPals** (it was "Pocket Poker", and before that "Saloon"). The token keeps its on-chain name and ticker, "Saloon" / SALOON, because those are fixed in the deployed `ChipsToken`. The handle NFT (`PokerHandle` name, metadata and `HandleRenderer` art) reads "PokerPals" from the next deploy; the copy already on Arbitrum Sepolia keeps "Saloon Handle"; the lobby logo artwork (`public/logo.png`) still reads "Poker Vs Player".
 
 **The app asks a wallet for one kind of approval only**: its own test token (SALOON), on a test network (Arbitrum Sepolia or Robinhood Chain Testnet), to one of its own contracts, for the exact amount of the action. No other coin, no NFT, no unlimited amount. `src/lib/approvalGuard.js` holds the rule; `approveTestToken()` in `src/hooks/wallet/core.js` is the only place an approval is sent, and it throws before the wallet opens if the rule says no. `test/approvalGuard.test.mjs` fails if an `approve`, `setApprovalForAll`, `increaseAllowance`, `permit` or typed-data signature is sent from anywhere else in `src/`. Consequences to keep in mind: buying SALOON with MockUSDC on `/buy` needs a USDC approval and is therefore refused, and nothing can be approved on a real-money chain until this rule is changed on purpose. This limits what the app requests; it cannot limit what a wallet does on other sites.
 

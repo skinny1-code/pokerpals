@@ -94,7 +94,7 @@ export default class AppErrorBoundary extends Component {
               letterSpacing: '0.5px',
             }}
           >
-            Pocket Poker
+            PokerPals
           </div>
         </div>
 

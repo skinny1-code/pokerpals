@@ -182,7 +182,7 @@ class Server {
     this.proc = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: { ...this.env, ...env } });
     this.exited = new Promise(r => this.proc.on('exit', (code, sig) => { this.proc = null; r({ code, sig }); }));
     for (const s of [this.proc.stdout, this.proc.stderr]) s.on('data', d => { this.log += d; });
-    await until('the server to listen', () => this.log.includes('Saloon WS server on') || (!this.proc && Promise.reject(new Error(this.log))));
+    await until('the server to listen', () => this.log.includes('PokerPals WS server on') || (!this.proc && Promise.reject(new Error(this.log))));
     return this;
   }
   async stop(signal) { if (!this.proc) return this.exited; this.proc.kill(signal); return this.exited; }

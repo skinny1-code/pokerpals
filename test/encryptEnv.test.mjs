@@ -51,7 +51,7 @@ console.log('public configuration is allowed through');
 console.log('a realistic public-only .env passes whole');
 {
   const env = [
-    '# Saloon environment',
+    '# PokerPals environment',
     'NEXT_PUBLIC_CHAIN_ID=421614',
     'NEXT_PUBLIC_ESCROW=0x3CACF9dcA501503761505cb3F1123c387a567d65',
     'NEXT_PUBLIC_STAKING=0x0f12039a3837cDBcd466BD202a39A69797c16d96',

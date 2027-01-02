@@ -1,7 +1,7 @@
 {
-  "name": "saloon",
+  "name": "pokerpals",
   "version": "1.0.0",
-  "description": "Saloon \u2014 Onchain PvP Crypto Poker Network",
+  "description": "PokerPals \u2014 Onchain PvP Crypto Poker Network",
   "private": true,
   "type": "module",
   "scripts": {

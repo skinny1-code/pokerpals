@@ -97,7 +97,7 @@ match the native compiler byte for byte. Compile, then deploy.
 
 - Contract addresses in the manifest match what the explorer shows
 - `ChipsToken.name()` / `symbol()` read "Saloon" / "SALOON" — **immutable**
-- `PokerHandle.name()` reads "Saloon Handle" — **immutable**
+- `PokerHandle.name()` reads "PokerPals Handle" — **immutable**
 - `operatorSigner` on PokerEscrow and TournamentManager is the new operator address
 - `rakeRecipient` is the new rake wallet, `devWallet` the new dev wallet
 - Allocations landed: 200M staking, 100M kings, 100M promotions, 500M liquidity

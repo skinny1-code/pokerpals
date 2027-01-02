@@ -5,7 +5,7 @@ import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 
-/// @title ChipsToken — Saloon in-game currency ("Saloon / SALOON")
+/// @title ChipsToken — PokerPals in-game currency ("Saloon / SALOON")
 /// @notice Used as the denomination for all tables, pots, and rake distribution.
 ///         Dev allocation: 25M released at deploy + 2M/month thereafter (2% of total per month).
 contract ChipsToken is ERC20, ERC20Burnable, Ownable {
