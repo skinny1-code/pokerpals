@@ -1,7 +1,7 @@
 {
-  "name": "saloon",
+  "name": "pokerpals",
   "version": "1.0.0",
-  "description": "Saloon \u2014 Onchain PvP Crypto Poker Network",
+  "description": "PokerPals \u2014 Onchain PvP Crypto Poker Network",
   "private": true,
   "type": "module",
   "scripts": {
@@ -21,7 +21,7 @@
     "deploy:arbitrum-one": "DEPLOY_NETWORK=arbitrum npx hardhat run scripts/deploy.js",
     "deploy:robinhood-testnet": "DEPLOY_NETWORK=robinhoodTestnet npx hardhat run scripts/deploy.js",
     "deploy:robinhood": "DEPLOY_NETWORK=robinhood npx hardhat run scripts/deploy.js",
-    "test": "node test/holdem.test.mjs && node test/botBrain.test.mjs && node test/ambientEngine.test.mjs && node test/cashoutRelay.test.mjs && node test/appUrl.test.mjs && node test/dashboardEconomics.test.mjs && node test/encryptEnv.test.mjs && node test/connectionGuard.test.mjs && node test/sidePots.test.mjs && node test/reveal.test.mjs && node test/frame.test.mjs && node test/handEval.test.mjs && node test/roomGate.test.mjs && node test/roomAccess.test.mjs && node test/chainConfig.test.mjs && node test/tableStore.test.mjs && node test/tableRestart.test.mjs && node test/approvalGuard.test.mjs",
+    "test": "node test/holdem.test.mjs && node test/botBrain.test.mjs && node test/ambientEngine.test.mjs && node test/cashoutRelay.test.mjs && node test/appUrl.test.mjs && node test/dashboardEconomics.test.mjs && node test/encryptEnv.test.mjs && node test/connectionGuard.test.mjs && node test/sidePots.test.mjs && node test/reveal.test.mjs && node test/frame.test.mjs && node test/handEval.test.mjs && node test/roomGate.test.mjs && node test/roomAccess.test.mjs && node test/chainConfig.test.mjs && node test/tableStore.test.mjs && node test/tableRestart.test.mjs && node test/approvalGuard.test.mjs && node test/ownershipTarget.test.mjs",
     "test:contracts": "npx hardhat test",
     "setup:wallets": "node scripts/generateWallets.js",
     "setup:env": "node scripts/setupEnv.js",
@@ -55,7 +55,7 @@
     "react-dom": "^19.3.1",
     "viem": "^2.58.13",
     "wagmi": "^3.7.12",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ethers": "^4.2.3",
@@ -79,7 +79,7 @@
     "glob": "^15.0.0",
     "happy-dom": "^21.0.4",
     "js-yaml": "^4.3.2",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.25",
     "nanoid": "^3.3.18",
     "postcss": "^8.5.25",
     "serialize-javascript": "^7.1.5",
@@ -89,7 +89,7 @@
     "tmp": "^0.2.7",
     "undici": "^7.29.0",
     "uuid": "^14.0.0",
-    "ws": "^8.23.2",
+    "ws": "^8.23.4",
     "zod": "^4.6.7",
     "@babel/core": {
       "semver": "^6.3.2"
@@ -99,6 +99,7 @@
     },
     "@reown/appkit": {
       "semver": "^7.8.6"
-    }
+    },
+    "es-toolkit": "^1.53.1"
   }
 }

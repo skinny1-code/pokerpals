@@ -1,4 +1,4 @@
-# Testing Saloon on Testnet
+# Testing PokerPals on Testnet
 
 This guide gets external testers playing on **Arbitrum Sepolia**, and gives the
 operator a pre-flight checklist so a test session doesn't start half-broken.

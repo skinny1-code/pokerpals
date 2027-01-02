@@ -16,7 +16,7 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLow
 // Returns null when the approval may be requested, or the reason it may not.
 export function approvalRefusal({ token, spender, amount, chainId, testToken, spenders = [] }) {
   if (!testToken) return 'The test token address is not configured, so no approval can be requested.';
-  if (!same(token, testToken)) return 'Pocket Poker only asks approval for its own test token. It never asks for any other coin or any NFT.';
+  if (!same(token, testToken)) return 'PokerPals only asks approval for its own test token. It never asks for any other coin or any NFT.';
   if (!TESTNET_CHAIN_IDS.includes(Number(chainId))) return 'Approvals are only requested on the test network.';
   if (!spender || !spenders.some((s) => same(s, spender))) return 'Approvals are only given to the game’s own contracts.';
   if (typeof amount !== 'bigint' || amount <= 0n) return 'An approval needs an exact amount.';

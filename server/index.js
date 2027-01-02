@@ -982,7 +982,7 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ status: 'ok', addrs: result.addrs, chips: result.chips }));
   } else {
     res.writeHead(200);
-    res.end(JSON.stringify({ service: 'Saloon WS', tables: tables.size }));
+    res.end(JSON.stringify({ service: 'PokerPals WS', tables: tables.size }));
   }
 });
 
@@ -2174,6 +2174,6 @@ process.on('SIGTERM', () => shutDown('SIGTERM'));
 
 restoreTables();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Saloon WS server on :${PORT}`);
+  console.log(`PokerPals WS server on :${PORT}`);
   beginResume();
 });

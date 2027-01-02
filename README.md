@@ -1,4 +1,4 @@
-# Saloon
+# PokerPals
 ### Onchain PvP Crypto Poker Network
 
 > Real players. No bots. Instant onchain settlement. Your edge, your winnings.
@@ -11,7 +11,7 @@
 
 ## What It Is
 
-Saloon is a trustless PvP card game platform where:
+PokerPals is a trustless PvP card game platform where:
 
 - **All funds** are locked in a smart contract — not held by the house
 - **Every cashout** is paid onchain by the contract, for an operator-signed amount
@@ -189,4 +189,4 @@ MIT — see [LICENSE](LICENSE)
 
 ---
 
-*Saloon — All edge belongs to the players*
+*PokerPals — All edge belongs to the players*

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/healthcheck.sh — pre-test readiness check for Saloon (testnet)
+# scripts/healthcheck.sh — pre-test readiness check for PokerPals (testnet)
 #
 # Confirms the three live layers a tester depends on are actually up:
 #   1. Frontend  (Vercel)        — the site loads
@@ -31,7 +31,7 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; pass=$((pass + 1)); }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; fail=$((fail + 1)); }
 info() { printf '  \033[36mℹ\033[0m %s\n' "$1"; }
 
-echo "Saloon — testnet readiness check"
+echo "PokerPals — testnet readiness check"
 echo "========================================"
 
 # 1. Frontend ----------------------------------------------------------------

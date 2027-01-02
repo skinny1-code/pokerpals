@@ -363,7 +363,7 @@ function BuyPageInner() {
             Buy SALOON
           </h1>
           <p className="animate-up s3" style={{ fontSize:14, color:'var(--text-secondary)', maxWidth:420, margin:'0 auto', lineHeight:1.7, opacity:0 }}>
-            SALOON is used for all tables, buy-ins, and staking on Pocket Poker.
+            SALOON is used for all tables, buy-ins, and staking on PokerPals.
           </p>
           {mounted && address && (
             <div className="animate-up s4" style={{ marginTop:18, opacity:0 }}>
