@@ -99,7 +99,7 @@ Deployed: 2026-06-10 | Deployer: `0x0B58C02408E095F8f7527FF42184E3FC54e6Df86`
 npm run server   → WebSocket game server (server/index.js)
                    - Auth via wallet sig (PVP-AUTH:<nonce>)
                    - Runs card state machine in memory
-                   - Signs settlements with OPERATOR_PRIVATE_KEY
+                   - Signs cashouts with OPERATOR_PRIVATE_KEY
 
 npm run oracle   → Anti-bot oracle (server/antiBotOracle.js)
                    - Gitcoin Passport score ≥15
@@ -120,17 +120,18 @@ npm run dev      → Next.js frontend (src/)
 1. Player calls PokerEscrow.buyIn(tableId) on-chain
    └─ requires humanVerified[player] == true
 
-2. Hand plays out on the WebSocket server
+2. Hands play out on the WebSocket server
+   Won pots go into the winners' stacks
 
-3. Server signs:
-   keccak256(tableId, handNonce, winners[], shares[])
-   where shares[] sum to 1000 basis points
+3. A player leaves. Server signs their stack:
+   keccak256("CASHOUT", chainId, escrow, tableId, player, amount, nonce)
 
-4. Server broadcasts HAND_OVER with the sig
-   Any player submits to PokerEscrow.settle()
+4. Server submits it to PokerEscrow.cashOut(), or the player does
 
 5. Contract verifies sig against OPERATOR_SIGNER
-   Pays winners minus rake, increments handNonce
+   Pays the player, increments their cashOutNonce
+
+PokerEscrow.settle() is not used: the pot is already in the stacks.
 ```
 
 ---

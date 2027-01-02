@@ -14,7 +14,7 @@
 Saloon is a trustless PvP card game platform where:
 
 - **All funds** are locked in a smart contract — not held by the house
-- **Every hand** is settled onchain via operator-signed payouts
+- **Every cashout** is paid onchain by the contract, for an operator-signed amount
 - **Every player** is verified human before they can sit at a table
 - **All rake** flows directly to the owner wallet — no middlemen
 
@@ -32,9 +32,9 @@ Verify Human     ──▶  Gitcoin Passport   ──▶  escrow.markHuman()
 Approve PPP      ──────────────────────  ──▶  PPPToken.approve()
 Buy In           ──────────────────────  ──▶  PokerEscrow.buyIn()
 Play Hand        ──▶  Game state machine
-                       Sign result        ──▶  operator.signMessage()
-Settle           ──────────────────────  ──▶  PokerEscrow.settle()
-                                               Winners paid instantly
+Leave Table      ──▶  Sign final stack
+                       Submit (gasless)   ──▶  PokerEscrow.cashOut()
+                                               Player paid in one tx
 ```
 
 ---
@@ -138,11 +138,13 @@ On pass → oracle calls `escrow.markHuman(address, true)` onchain.
 The house holds **zero funds**. Flow:
 
 1. Players lock SALOON in `PokerEscrow.sol` via `buyIn()`
-2. Hand plays out on the game server
-3. Server signs: `keccak256(tableId, handNonce, winners[], shares[])`
-4. Any player submits signature to `settle()` onchain
-5. Contract verifies sig, pays winners, takes rake — all in one tx
-6. `handNonce` increments — prevents replay attacks
+2. Hands play out on the game server, and won pots go into the winners' stacks
+3. When a player leaves, the server signs their stack: `keccak256("CASHOUT", chainId, escrow, tableId, player, amount, nonce)`
+4. The server submits it to `cashOut()` onchain, or the player does
+5. Contract verifies the sig and pays the player
+6. The player's `cashOutNonce` increments — prevents replay attacks
+
+`settle()`, which pays one hand's pot and takes rake, is in the contract but not used: the pot is already in the stacks, so it would be paid twice.
 
 ---
 

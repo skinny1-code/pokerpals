@@ -5,7 +5,7 @@ import { useState, useCallback, useMemo } from "react";
 import { useAccount, useReadContract, useReadContracts, useWriteContract, useWaitForTransactionReceipt, usePublicClient } from "wagmi";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import { formatUnits, parseUnits } from "viem";
-import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, TOURNAMENT_ABI, TOURNAMENT, HANDLE_ABI, HANDLE } from "./core";
+import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, TOURNAMENT_ABI, TOURNAMENT, HANDLE_ABI, HANDLE, approveTestToken } from "./core";
 
 // ─── HOOK: TOURNAMENTS ────────────────────────────────────────────────────────
 export function useTournaments() {
@@ -85,10 +85,7 @@ export function useRegisterTournament() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, TOURNAMENT, feeBN))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: 'approve',
-          args: [TOURNAMENT, feeBN], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: TOURNAMENT, amount: feeBN, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('registering');

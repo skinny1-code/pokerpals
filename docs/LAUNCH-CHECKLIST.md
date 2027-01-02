@@ -21,7 +21,7 @@ must be treated as public.
 | Key | Lives in | Powers |
 |---|---|---|
 | `DEPLOYER_KEY` | your machine only, never CI | deploys, then becomes the owner until step 6 |
-| `OPERATOR_PRIVATE_KEY` | Fly secrets (game server) | **signs every settlement and cashout** |
+| `OPERATOR_PRIVATE_KEY` | Fly secrets (game server) | **signs every payout** |
 | `OPERATOR_SIGNER` | contract config | the address the contracts verify against |
 | `RAKE_WALLET` | address only | receives treasury rake + seat fees |
 | `ANTIBOT_ORACLE` | oracle process env | calls `markHuman` |
@@ -162,7 +162,11 @@ contract is the Safe. There is no way back from getting this wrong.
 Carried from `docs/SLITHER.md` and the audit — accept these knowingly or address
 them first:
 
-- **Operator key compromise forges settlements.** It signs every hand's outcome
+- **Cash games collect no rake yet.** `PokerEscrow` takes rake only in `settle()`,
+  which also pays the pot to wallets and so cannot be used with stacks kept on the
+  server. It needs a contract change (take the rake, leave the rest of the pot in
+  the table) and a redeploy before cash-game rake is income.
+- **Operator key compromise forges payouts.** It signs every cashout amount
   and the contracts verify nothing else. This is the single highest-value secret
   in the system.
 - **StakerLottery randomness is commit-reveal on a future block hash**, not a

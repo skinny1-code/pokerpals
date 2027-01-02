@@ -7,8 +7,7 @@ import { waitForTransactionReceipt } from "wagmi/actions";
 import { parseUnits, formatUnits } from "viem";
 import {
   wagmiConfig, safeFeeOverrides, hasAllowance,
-  CHIPS_ABI, SALOON, STAKING_ABI, STAKING, ESCROW_ABI, ESCROW,
-} from "./core";
+  CHIPS_ABI, SALOON, STAKING_ABI, STAKING, ESCROW_ABI, ESCROW, approveTestToken } from "./core";
 
 export function useStaking() {
   const { address }            = useAccount();
@@ -51,10 +50,7 @@ export function useStaking() {
       if (!(await hasAllowance(publicClient, address, STAKING, amountBN))) {
         setStatus('approving');
         const approveFees = await safeFeeOverrides(publicClient);
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [STAKING, amountBN], ...approveFees,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: STAKING, amount: amountBN, fees: approveFees });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('staking');
