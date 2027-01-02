@@ -7,7 +7,7 @@ import { useState, useCallback, useEffect, useMemo } from "react";
 import { useAccount, useWriteContract, useWaitForTransactionReceipt, usePublicClient, useReadContract, useReadContracts } from "wagmi";
 import { waitForTransactionReceipt } from "wagmi/actions";
 import { formatUnits } from "viem";
-import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, HANDLE_ABI, HANDLE, wsHttpUrl } from "./core";
+import { wagmiConfig, safeFeeOverrides, hasAllowance, CHIPS_ABI, SALOON, HANDLE_ABI, HANDLE, wsHttpUrl, approveTestToken } from "./core";
 
 // ─── HOOK: POKER HANDLE NFT ───────────────────────────────────────────────────
 export function useHandle() {
@@ -65,10 +65,7 @@ export function useHandle() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, HANDLE, costBN))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [HANDLE, costBN], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: HANDLE, amount: costBN, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('minting');
@@ -98,10 +95,7 @@ export function useHandle() {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, HANDLE, costBN))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [HANDLE, costBN], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: HANDLE, amount: costBN, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('changing');

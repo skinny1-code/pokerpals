@@ -14,8 +14,7 @@ import { waitForTransactionReceipt } from "wagmi/actions";
 import { parseUnits, formatUnits } from "viem";
 import {
   wagmiConfig, safeFeeOverrides, hasAllowance, EXPECTED_CHAIN,
-  CHIPS_ABI, SALOON, ESCROW_ABI, ESCROW, HAND_HISTORY_ABI, HAND_HISTORY,
-} from "./core";
+  CHIPS_ABI, SALOON, ESCROW_ABI, ESCROW, HAND_HISTORY_ABI, HAND_HISTORY, approveTestToken } from "./core";
 
 // ─── HOOK: HAND HISTORY (batched on-chain gameplay stats) ──────────────────────
 export function useHandHistory() {
@@ -65,11 +64,7 @@ export function useEscrow(tableId) {
       // Step 1: Approve escrow to spend only what's needed — skip if already approved
       if (!(await hasAllowance(publicClient, address, ESCROW, needed))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [ESCROW, needed],
-          ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: ESCROW, amount: needed, fees: feeOverrides });
         setTxHash(approveTx);
         // Wait for approve tx to be mined before submitting buyIn
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
@@ -152,10 +147,7 @@ export function useEscrow(tableId) {
       const feeOverrides = await safeFeeOverrides(publicClient);
       if (!(await hasAllowance(publicClient, address, ESCROW, needed))) {
         setStatus('approving');
-        const approveTx = await writeContractAsync({
-          address: SALOON, abi: CHIPS_ABI, functionName: "approve",
-          args: [ESCROW, needed], ...feeOverrides,
-        });
+        const approveTx = await approveTestToken(writeContractAsync, { spender: ESCROW, amount: needed, fees: feeOverrides });
         await waitForTransactionReceipt(wagmiConfig, { hash: approveTx, timeout: 30_000 });
       }
       setStatus('buying');

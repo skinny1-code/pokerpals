@@ -113,7 +113,7 @@ export function useSiteAuth() {
     if (!address) return;
     setStatus('signing');
     try {
-      const message = `Sign in to Saloon\n\nAddress: ${address}\nTimestamp: ${new Date().toISOString()}`;
+      const message = `Sign in to Pocket Poker\n\nThis signature is free. It does not approve or move any coin or NFT.\n\nAddress: ${address}\nTimestamp: ${new Date().toISOString()}`;
       const signature = await signMessageAsync({ message });
       const entry = { address: address.toLowerCase(), signature, signedAt: Date.now() };
       localStorage.setItem(SITE_AUTH_KEY, JSON.stringify(entry));
