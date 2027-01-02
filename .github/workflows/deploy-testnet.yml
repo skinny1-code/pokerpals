@@ -46,7 +46,7 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux"]') }}
     environment: testnet          # requires manual approval in repo settings
     permissions:
       contents: write             # needed to push deployment manifest back to repo
